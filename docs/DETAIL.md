@@ -127,7 +127,7 @@ Xiaomi MiMo issues **a different Base URL and key per account region, and they d
 - **Token Plan** (key looks like `tp-xxxxx` / `ttp-xxxxx`) → `https://token-plan-{cn,sgp,ams}.xiaomimimo.com/v1`
 - **Pay as you go** → `https://api.xiaomimimo.com/v1`
 
-Using a Token Plan key against the pay-as-you-go host returns `401 Invalid API Key`. Set "Endpoint" to match your key.
+Using a Token Plan key against the pay-as-you-go host returns `401 Invalid API Key`. Select the correct provider on Settings > MiMo video; its credential and endpoint are reused from Settings > Models automatically.
 
 MiMo also offers an Anthropic-protocol endpoint and a Batch API, but **neither accepts video**; this plugin uses the OpenAI-compatible protocol only.
 

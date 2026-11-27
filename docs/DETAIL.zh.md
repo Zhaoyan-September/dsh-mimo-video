@@ -127,7 +127,7 @@ ffmpeg -i input.mp4 -vf "scale=854:-2" -c:v libx264 -preset veryfast \
 - **Token Plan**（Key 形如 `tp-xxxxx` / `ttp-xxxxx`）→ `https://token-plan-{cn,sgp,ams}.xiaomimimo.com/v1`
 - **按量付费** → `https://api.xiaomimimo.com/v1`
 
-用 Token Plan 的 Key 去打按量付费的地址会直接返回 `401 Invalid API Key`。设置页的「接口地址」需要和你的 Key 对应。
+用 Token Plan 的 Key 去打按量付费的地址会直接返回 `401 Invalid API Key`。在「设置 → MiMo 视频」中选择正确的 provider 即可，凭据和地址会自动沿用「设置 → 模型」中的配置，无需手动填写。
 
 另外 MiMo 还提供 Anthropic 协议和 Batch 接口，但**都不支持视频**，本插件只用 OpenAI 兼容协议。
 
