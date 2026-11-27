@@ -94,13 +94,16 @@ MiMo issues **a different Base URL and key per account region, and they do not i
 
 A Token Plan key sent to the pay-as-you-go host returns `401 Invalid API Key`.
 
-The plugin looks for the key in this order, and uses the first one configured:
+When a provider is selected, the plugin reads **only that provider's own credential reference** — it
+never falls back to another account's key. This ensures you cannot accidentally spend a subscription
+you did not pick.
 
-1. `XIAOMI_TOKEN_PLAN_CN_API_KEY` — the reference the Models page derives for a `xiaomi-token-plan-cn` provider
-2. `MIMO_API_KEY`
+Without a provider (flat-field mode via config file), the lookup order is:
+1. The configured `apiKeyEnv` reference
+2. `XIAOMI_TOKEN_PLAN_CN_API_KEY`, `XIAOMI_TOKEN_PLAN_SGP_API_KEY`, `XIAOMI_TOKEN_PLAN_AMS_API_KEY`
+3. `MIMO_API_KEY`, `XIAOMI_API_KEY`
 
-Each is resolved through DSH credentials first, then the process environment, then `.env`. So if
-you already configured xiaomi on **Settings → Models**, nothing more is needed.
+Each is resolved through DSH credentials first, then the process environment, then `.env`.
 
 ### Reusing a provider from Settings > Models
 
@@ -112,34 +115,17 @@ credential and its endpoint.
 Switching providers takes effect on the next call. If the chosen provider has no API key yet, the error
 names it, so you know exactly where to fix it.
 
-With no provider selected, the credential and endpoint fields below apply, as before.
+The dropdown only lists MiMo providers already configured on Settings > Models. Selecting one reuses its credential and endpoint entirely.
 
 ### Multiple accounts or subscriptions
 
-If you have more than one MiMo account or plan (for example a Token Plan subscription with pay-as-you-go
-as an overflow), configure named **account presets**:
+Add a separate provider for each MiMo account on **Settings > Models** (e.g. `xiaomi-token-plan-cn`,
+`xiaomi-token-plan-sgp`), then switch between them in the **Settings > MiMo video** dropdown. Each
+provider's credential and endpoint are independent and never cross-used.
 
-```yaml
-accounts:
-  main:
-    apiKeyEnv: XIAOMI_TOKEN_PLAN_CN_API_KEY
-    baseURL: https://token-plan-cn.xiaomimimo.com/v1
-  metered:
-    apiKeyEnv: MIMO_API_KEY
-    baseURL: https://api.xiaomimimo.com/v1
-activeAccount: main
-```
-
-Each preset **binds a credential to its endpoint**, so the pair can never be mixed up. The Settings page
-shows which account is in use.
-
-**A selected account is exclusive**: only its own credential reference is read, never another account's
-key. You cannot spend a subscription you did not pick, and a missing key names the account that needs it.
-
-**No automatic failover**: on HTTP 429 the error lists the other accounts you could switch to. Switching
-silently would spend a second subscription without telling you.
-
-Without `accounts`, the single `apiKeyEnv` / `baseURL` pair applies, exactly as before.
+> **Advanced**: the `accounts` and `activeAccount` fields can still be edited manually in the config file
+> for setups that need plugin-local account management. The UI no longer exposes them; using providers
+> from Settings > Models is recommended.
 
 MiMo also offers an Anthropic-protocol endpoint and a Batch API; **neither accepts video**, so this
 plugin uses the OpenAI-compatible protocol only.

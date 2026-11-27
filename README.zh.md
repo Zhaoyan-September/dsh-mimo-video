@@ -91,13 +91,14 @@ MiMo 按账号地区发放**不同的 Base URL 和 Key，两者互不通用**：
 
 用 Token Plan 的 Key 打按量付费地址会返回 `401 Invalid API Key`。
 
-插件按以下顺序查找 Key，取第一个已配置的：
+选择了 provider 后，插件**只使用该 provider 自己的凭据引用**，不会回退到其他账号的密钥。这确保你不会在不知情的情况下消耗另一个订阅的配额。
 
-1. `XIAOMI_TOKEN_PLAN_CN_API_KEY` —— 「模型」页为 `xiaomi-token-plan-cn` provider 派生的引用
-2. `MIMO_API_KEY`
+如果未选择 provider（通过配置文件使用扁平字段），则按以下顺序查找：
+1. 配置的 `apiKeyEnv` 引用
+2. `XIAOMI_TOKEN_PLAN_CN_API_KEY`、`XIAOMI_TOKEN_PLAN_SGP_API_KEY`、`XIAOMI_TOKEN_PLAN_AMS_API_KEY`
+3. `MIMO_API_KEY`、`XIAOMI_API_KEY`
 
-每个引用依次通过 DSH 凭据、进程环境变量、`.env` 解析。所以如果你已经在
-**设置 → 模型** 里配好了 xiaomi，无需再配。
+每个引用依次通过 DSH 凭据、进程环境变量、`.env` 解析。
 
 ### 直接使用「模型」页里的 provider
 
@@ -108,30 +109,13 @@ provider，选中哪一个就用哪一个的凭据和地址。
 切换 provider 后，插件会在下一次调用时使用它的密钥和端点；如果该 provider 在「模型」页还没有密钥，
 错误信息会直接指名是哪一个。
 
-不选 provider 时，使用下面的「凭据与地址」字段，行为与之前一致。
+下拉中只列出已在「模型」页配置的 MiMo provider。选中后凭据和地址完全沿用该 provider，无需额外填写。
 
 ### 多账号 / 多订阅
 
-如果你有多个小米账号或不同套餐（例如 Token Plan 包月 + 按量付费兜底），可以配置多个**账号预设**：
+在「设置 → 模型」中为每个 MiMo 账号分别添加 provider（如 `xiaomi-token-plan-cn`、`xiaomi-token-plan-sgp`），然后在「设置 → MiMo 视频」的下拉中切换即可。每个 provider 的凭据和地址独立，不会串用。
 
-```yaml
-accounts:
-  main:
-    apiKeyEnv: XIAOMI_TOKEN_PLAN_CN_API_KEY
-    baseURL: https://token-plan-cn.xiaomimimo.com/v1
-  metered:
-    apiKeyEnv: MIMO_API_KEY
-    baseURL: https://api.xiaomimimo.com/v1
-activeAccount: main
-```
-
-每个预设**同时绑定凭据和地址**，所以两者的配对不会出错。设置页顶部会显示当前使用的账号。
-
-**选中的账号是独占的**：插件只查找它指定的那一个凭据引用，不会回退到其他账号的密钥。这样你不会在不知情的情况下用掉另一个账号的配额。如果该凭据未配置，错误信息会指名是哪个账号。
-
-**配额用尽时不会自动切换**：返回 429 时会提示还有哪些账号可选，由你决定换哪一个——自动切换会在你不知情的情况下消耗另一个订阅。
-
-不配置 `accounts` 时，仍使用单一的 `apiKeyEnv` / `baseURL`，行为与之前一致。
+> **高级用法**：`accounts` 和 `activeAccount` 字段仍可在配置文件中手动编辑，适用于需要在插件内独立管理账号的场景。但 UI 不再暴露这些字段，推荐直接使用「模型」页的 provider。
 
 MiMo 还提供 Anthropic 协议接口和 Batch 接口，**均不支持视频**，本插件只用 OpenAI 兼容协议。
 
