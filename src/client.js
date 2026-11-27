@@ -82,6 +82,11 @@ window.__ModuleLoader__.load({
         keyHint: '来自凭据 {ref}。可在「设置 → 模型」页填写，或设置同名环境变量。',
         keyMismatch: '注意：该凭据看起来属于 Token Plan，而当前接口地址是 {endpoint}。'
           + '两者必须配套，否则会返回 401 Invalid API Key。',
+        providerLabel: '模型提供商',
+        providerHelp: '从「设置 → 模型」选择已配置的 MiMo 提供商，凭据和接口地址直接沿用，无需再填一次。',
+        providerNone: '（不使用，改用下面的凭据与地址）',
+        providerEmpty: '「设置 → 模型」里还没有 MiMo 相关的提供商，可先到那里添加。',
+        providerCredential: '凭据与接口地址沿用「设置 → 模型」中的 {name}。',
         accountLabel: '当前账号',
         accountNone: '使用默认凭据与地址',
         unknownAccount: '配置里选中的账号「{name}」不存在，请重新选择或检查 accounts 配置。',
@@ -123,6 +128,12 @@ window.__ModuleLoader__.load({
         keyHint: 'Reference {ref}. Set it on Settings → Models, or export the same-named environment variable.',
         keyMismatch: 'Note: this credential looks like a Token Plan key, but the endpoint is {endpoint}.'
           + ' The two must match, or MiMo answers 401 Invalid API Key.',
+        providerLabel: 'Model provider',
+        providerHelp: 'Pick a MiMo provider already configured on Settings > Models; its credential and endpoint'
+          + ' are reused, so nothing has to be entered twice.',
+        providerNone: '(none — use the credential and endpoint below)',
+        providerEmpty: 'No MiMo provider is configured on Settings > Models yet. Add one there first.',
+        providerCredential: 'Credential and endpoint come from {name} on Settings > Models.',
         accountLabel: 'Active account',
         accountNone: 'Using the default credential and endpoint',
         unknownAccount: 'The selected account "{name}" does not exist. Pick another one, or check the accounts config.',
@@ -304,7 +315,12 @@ window.__ModuleLoader__.load({
         return [...new Set([configured, ...KEY_REFS].filter((ref) => typeof ref === 'string' && ref !== ''))];
       }, [activeAccount?.apiKeyEnv, value?.apiKeyEnv]);
       const apiKeyEnv = keyRefs[0];
-      const activeBaseURL = activeAccount !== undefined ? activeAccount.baseURL : value?.baseURL;
+      // A Models provider supplies both the credential and the endpoint, so the
+      // flat pair and any account are ignored while one is selected.
+      const selectedProvider = typeof value?.provider === 'string' ? value.provider : '';
+      const activeBaseURL = selectedProvider !== ''
+        ? (providers.find((entry) => entry.id === selectedProvider)?.label ?? selectedProvider)
+        : (activeAccount !== undefined ? activeAccount.baseURL : value?.baseURL);
 
       // Reset the draft whenever the Host publishes a new accepted section, so
       // an external edit never silently merges into unsaved local input.
@@ -386,10 +402,29 @@ window.__ModuleLoader__.load({
           h('h2', { key: 'title', style: styles.title }, copy.title),
           h('p', { key: 'intro', style: styles.muted }, copy.intro),
         ]),
+        h('div', { key: 'provider', style: styles.card }, [
+          h('div', { key: 'label', style: styles.labelRow }, copy.providerLabel),
+          providers.length === 0
+            ? h('div', { key: 'none', style: styles.help }, copy.providerEmpty)
+            : h('select', {
+              key: 'select',
+              style: styles.input,
+              value: selectedProvider,
+              disabled,
+              onChange: (event) => { void commit('provider', event.target.value); },
+            }, [
+              h('option', { key: '', value: '' }, copy.providerNone),
+              ...providers.map((entry) => h('option', { key: entry.id, value: entry.id }, entry.label)),
+            ]),
+          h('div', { key: 'help', style: styles.help }, copy.providerHelp),
+        ]),
         h('div', { key: 'key', style: styles.card }, [
           h('div', { key: 'label', style: styles.labelRow }, copy.key),
-          h('div', { key: 'account', style: styles.help },
-            `${copy.accountLabel}: ${activeAccount === undefined ? copy.accountNone : activeName}`),
+          selectedProvider === ''
+            ? h('div', { key: 'account', style: styles.help },
+              `${copy.accountLabel}: ${activeAccount === undefined ? copy.accountNone : activeName}`)
+            : h('div', { key: 'account', style: styles.help },
+              copy.providerCredential.split('{name}').join(selectedProvider)),
           h('div', { key: 'state' }, h('span', { style: styles.badge(tone) }, [
             h('span', { key: 'dot', style: styles.dot(tone) }),
             h('span', { key: 'text' }, keyLabel),

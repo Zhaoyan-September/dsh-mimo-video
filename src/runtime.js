@@ -114,6 +114,11 @@ export const Config = z.object({
     .description('MiMo model id sent as the request `model`.')
     .default('mimo-v2.6-flash')
     .volatile(),
+  provider: z.string()
+    .description('A provider from Settings > Models to reuse, such as `xiaomi-token-plan-cn`. Its credential'
+      + ' and endpoint are taken from there, so the key never has to be entered twice. Empty uses the fields below.')
+    .default('')
+    .volatile(),
   activeAccount: z.string()
     .description('Which entry of `accounts` to use. Empty means the single `apiKeyEnv`/`baseURL` pair below.')
     .default('')
@@ -186,11 +191,81 @@ function resolveConfig(config) {
     apiKeyEnv: selected?.apiKeyEnv ?? config.apiKeyEnv.get(),
     account: wanted === '' ? undefined : wanted,
     accountNames: Object.keys(accounts),
+    provider: config.provider.get() ?? '',
     fps: config.fps.get(),
     mediaResolution: config.mediaResolution.get(),
     maxLocalBytes: config.maxLocalMegabytes.get() * 1_000_000,
     timeoutMs: config.timeoutSeconds.get() * 1_000,
   }
+}
+
+/**
+ * Read one provider from the Settings > Models directory.
+ *
+ * The Models page owns each provider's credential reference and endpoint; the
+ * directory exposes both, so a provider configured once there can be reused
+ * here instead of typing the key again into the plugin.
+ * @param ctx - plugin context carrying the optional `llm` service.
+ * @param name - provider route id, such as `xiaomi-token-plan-cn`.
+ * @returns the credential reference and endpoint, or `undefined` when the
+ *   provider is not configured in this deployment.
+ */
+function providerRoute(ctx, name) {
+  const llm = ctx.get('llm')
+  if (llm === undefined || typeof llm.listConfigurableProviders !== 'function') return undefined
+  let entries
+  try {
+    entries = llm.listConfigurableProviders()
+  } catch {
+    return undefined
+  }
+  const entry = entries.find((candidate) => candidate?.provider === name)
+  if (entry === undefined) return undefined
+  // The profile object holds the facts; read it from the owning namespace.
+  const settings = ctx.get('settings')
+  let profile
+  if (settings !== undefined && typeof settings.describe === 'function') {
+    try {
+      const namespace = settings.describe().find((row) => row.ns === entry.settingsNs)
+      profile = entry.settingsPath.reduce((node, key) => (node == null ? node : node[key]), namespace?.value)
+    } catch {
+      profile = undefined
+    }
+  }
+  const apiKeyEnv = typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv !== ''
+    ? profile.apiKeyEnv
+    : undefined
+  const baseURL = typeof profile?.baseURL === 'string' && profile.baseURL !== ''
+    ? profile.baseURL
+    : entry.defaultBaseURL
+  return { apiKeyEnv, baseURL, displayName: entry.displayName ?? name }
+}
+
+/**
+ * Resolve the provider an account selection defers to.
+ * @param ctx - plugin context.
+ * @param config - the resolved configuration.
+ * @returns the route facts and its provider name, or `undefined`.
+ */
+function resolveProvider(ctx, config) {
+  if (config.provider === '') return undefined
+  const route = providerRoute(ctx, config.provider)
+  return route === undefined ? undefined : { ...route, provider: config.provider }
+}
+
+/**
+ * Reject a selected provider that this deployment does not expose.
+ * @param ctx - plugin context.
+ * @param config - the resolved configuration.
+ * @throws MimoVideoError when `provider` names no configured Models provider.
+ */
+function assertProviderAvailable(ctx, config) {
+  if (config.provider === '' || resolveProvider(ctx, config) !== undefined) return
+  throw new MimoVideoError(
+    `provider "${config.provider}" is not configured on Settings > Models; pick one there, or clear the`
+      + ' provider field to use the endpoint below',
+    'MIMO_VIDEO_UNKNOWN_PROVIDER',
+  )
 }
 
 /**
@@ -533,6 +608,7 @@ export function apply(ctx, config) {
       const args = rawArgs ?? {}
       const config = settings()
       assertAccountSelectable(config)
+      assertProviderAvailable(ctx, config)
       const video = typeof args.video === 'string' ? args.video.trim() : ''
       const question = typeof args.question === 'string' ? args.question.trim() : ''
       if (video === '') throw new MimoVideoError('video must be a non-empty string', 'MIMO_VIDEO_INVALID_ARGS')
@@ -554,22 +630,35 @@ export function apply(ctx, config) {
         ? workingDirectory.get(exec.agent.session)
         : undefined
       const source = await toVideoUrl(video, cwd, config.maxLocalBytes)
-      const credential = await resolveApiKey(ctx, config.apiKeyEnv, cwd, { exclusive: config.account !== undefined })
+      // A Models provider owns both facts; otherwise the account or flat pair applies.
+      const route = resolveProvider(ctx, config)
+      const apiKeyEnv = route?.apiKeyEnv ?? config.apiKeyEnv
+      const baseURL = route?.baseURL ?? config.baseURL
+      if (apiKeyEnv === undefined) {
+        throw new MimoVideoError(
+          `provider "${config.provider}" names no credential on Settings > Models; give it an API key there,`
+            + ' or clear the provider field to use the endpoint below',
+          'MIMO_VIDEO_MISSING_CREDENTIAL',
+        )
+      }
+      const credential = await resolveApiKey(ctx, apiKeyEnv, cwd, {
+        exclusive: route !== undefined || config.account !== undefined,
+      })
       if (credential === undefined) {
         throw new MimoVideoError(
-          `no MiMo API key: store it as the ${config.apiKeyEnv} credential`
-            + (config.account === undefined
-              ? ' (Settings > Models stores it for a provider of that name) or export the same-named'
-                + ' environment variable'
-              : ` for account "${config.account}" (Settings > Models), or point that account at a configured`
-                + ' reference')
-            + ', then retry',
+          `no MiMo API key for ${route !== undefined
+            ? `provider "${route.provider}" on Settings > Models: give that provider an API key there`
+              + ' (the plugin reads it, it is not stored here)'
+            : config.account !== undefined
+              ? `account "${config.account}": store its ${apiKeyEnv} credential on Settings > Models, or point`
+                + ' the account at a configured reference'
+              : `the ${apiKeyEnv} credential or environment variable`}, then retry`,
           'MIMO_VIDEO_MISSING_CREDENTIAL',
         )
       }
       exec.signal.throwIfAborted()
 
-      const url = `${config.baseURL.replace(/\/+$/u, '')}/chat/completions`
+      const url = `${String(baseURL).replace(/\/+$/u, '')}/chat/completions`
       const response = await fetch(url, {
         method: 'POST',
         headers: {
@@ -596,13 +685,19 @@ export function apply(ctx, config) {
         const others = config.accountNames.filter((name) => name !== config.account)
         const switchHint = config.account !== undefined && others.length > 0
           ? `; if this account is exhausted, switch to ${others.join(' or ')} on Settings > MiMo video`
-          : ''
+          : route === undefined
+            ? ''
+            : '; if this provider is exhausted, pick another one on Settings > MiMo video'
+        // Name the surface that actually supplied the request, so a 401 points
+        // at the right place to fix.
+        const source = route !== undefined
+          ? `provider "${route.provider}" on Settings > Models`
+          : config.account !== undefined ? `account "${config.account}"` : 'the configured endpoint'
         const hint = response.status === 401 || response.status === 403
-          ? `check that the ${credential.ref} credential holds a valid MiMo key, and that its account's`
-            + ' endpoint matches'
+          ? `check that the ${credential.ref} credential holds a valid MiMo key, and that the endpoint for`
+            + ` ${source} matches it`
           : response.status === 429
-            ? `account${config.account === undefined ? '' : ` "${config.account}"`} is rate-limited or out of`
-              + ` quota${switchHint}`
+            ? `${source} is rate-limited or out of quota${switchHint}`
             : response.status === 413
               ? 'the video is too large for the provider; pass a public URL or a smaller copy'
               : 'retry, or switch the model in the plugin configuration'
@@ -656,6 +751,8 @@ export const internals = {
   resolveConfig,
   assertAccountSelectable,
   resolveApiKey,
+  resolveProvider,
+  assertProviderAvailable,
   readEnvFile,
   readCompletion,
   readProviderError,

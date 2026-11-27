@@ -22,6 +22,8 @@ const {
   resolveConfig,
   assertAccountSelectable,
   resolveApiKey,
+  resolveProvider,
+  assertProviderAvailable,
   readEnvFile,
   readCompletion,
   readProviderError,
@@ -199,6 +201,77 @@ describe('.env parsing', () => {
   })
 })
 
+describe('Models providers', () => {
+  /**
+   * A stub context whose `llm` and `settings` expose one provider.
+   * @param overrides - provider profile fields.
+   * @returns a context-like object.
+   */
+  const ctxWith = (overrides = {}) => {
+    const profile = { apiKeyEnv: 'XIAOMI_TOKEN_PLAN_CN_API_KEY', ...overrides }
+    return {
+      get: (name) => {
+        if (name === 'llm') {
+          return {
+            listConfigurableProviders: () => [{
+              provider: 'xiaomi-token-plan-cn',
+              displayName: 'xiaomi-token-plan-cn',
+              settingsNs: 'llm-pi-ai',
+              settingsPath: ['providers', 'xiaomi-token-plan-cn'],
+              defaultBaseURL: 'https://token-plan-cn.xiaomimimo.com/v1',
+            }],
+          }
+        }
+        if (name === 'settings') {
+          return {
+            describe: () => [{
+              ns: 'llm-pi-ai',
+              value: { providers: { 'xiaomi-token-plan-cn': profile } },
+            }],
+          }
+        }
+        return undefined
+      },
+    }
+  }
+  // resolveProvider reads the resolved form, not the schema references.
+  const config = (provider) => resolveConfig(plainConfig({ provider }))
+
+  it('reads the credential and endpoint the Models page holds', () => {
+    const route = resolveProvider(ctxWith(), config('xiaomi-token-plan-cn'))
+    assert.equal(route.apiKeyEnv, 'XIAOMI_TOKEN_PLAN_CN_API_KEY')
+    assert.equal(route.baseURL, 'https://token-plan-cn.xiaomimimo.com/v1')
+    assert.equal(route.provider, 'xiaomi-token-plan-cn')
+  })
+
+  it('prefers a baseURL the profile sets over the catalog default', () => {
+    const route = resolveProvider(ctxWith({ baseURL: 'https://proxy.example/v1' }), config('xiaomi-token-plan-cn'))
+    assert.equal(route.baseURL, 'https://proxy.example/v1')
+  })
+
+  it('falls back to the catalog endpoint when the profile sets none', () => {
+    const route = resolveProvider(ctxWith({ baseURL: undefined }), config('xiaomi-token-plan-cn'))
+    assert.equal(route.baseURL, 'https://token-plan-cn.xiaomimimo.com/v1')
+  })
+
+  it('resolves to nothing when no provider is selected', () => {
+    assert.equal(resolveProvider(ctxWith(), config('')), undefined)
+  })
+
+  it('rejects a provider this deployment does not expose', () => {
+    assert.throws(() => assertProviderAvailable(ctxWith(), config('nope')), (error) => {
+      assert.equal(error.code, 'MIMO_VIDEO_UNKNOWN_PROVIDER')
+      assert.match(error.message, /nope/)
+      return true
+    })
+  })
+
+  it('accepts a configured provider and an empty selection', () => {
+    assert.doesNotThrow(() => assertProviderAvailable(ctxWith(), config('xiaomi-token-plan-cn')))
+    assert.doesNotThrow(() => assertProviderAvailable(ctxWith(), config('')))
+  })
+})
+
 describe('credential lookup', () => {
   /**
    * A stub context whose credential service serves a fixed store.
@@ -308,6 +381,7 @@ function plainConfig(overrides = {}) {
     timeoutSeconds: 600,
     activeAccount: '',
     accounts: {},
+    provider: '',
     ...overrides,
   }
   const ref = (value) => ({ get: () => value })
@@ -321,5 +395,6 @@ function plainConfig(overrides = {}) {
     timeoutSeconds: ref(values.timeoutSeconds),
     activeAccount: ref(values.activeAccount),
     accounts: ref(values.accounts),
+    provider: ref(values.provider),
   }
 }

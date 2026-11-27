@@ -102,6 +102,18 @@ The plugin looks for the key in this order, and uses the first one configured:
 Each is resolved through DSH credentials first, then the process environment, then `.env`. So if
 you already configured xiaomi on **Settings → Models**, nothing more is needed.
 
+### Reusing a provider from Settings > Models
+
+If your MiMo account is already configured on **Settings > Models** (for example both `xiaomi` and
+`xiaomi-token-plan-cn`), you do not need to enter the key again: the **Model provider** dropdown on
+**Settings > MiMo video** lists every MiMo-related provider, and the selected one supplies both its
+credential and its endpoint.
+
+Switching providers takes effect on the next call. If the chosen provider has no API key yet, the error
+names it, so you know exactly where to fix it.
+
+With no provider selected, the credential and endpoint fields below apply, as before.
+
 ### Multiple accounts or subscriptions
 
 If you have more than one MiMo account or plan (for example a Token Plan subscription with pay-as-you-go
