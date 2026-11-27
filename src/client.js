@@ -298,6 +298,24 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState({});
       const [status, setStatus] = useState('idle');
       const [credential, setCredential] = useState({ state: 'loading' });
+      const [providers, setProviders] = useState([]);
+
+      // Offer the MiMo routes already configured on Settings > Models, so a key
+      // entered there never has to be typed again here.
+      useEffect(() => {
+        let cancelled = false;
+        const remote = props.remote;
+        if (remote?.llm?.listConfigurableProviders === undefined) return () => { cancelled = true; };
+        void remote.llm.listConfigurableProviders().then((response) => {
+          if (cancelled || response === undefined || response.ok !== true) return;
+          setProviders((response.value ?? [])
+            .filter((entry) => /xiaomi|mimo/i.test(String(entry?.provider ?? '')))
+            .map((entry) => ({ id: String(entry.provider), label: String(entry.displayName ?? entry.provider) })));
+        }, () => {
+          // A directory failure leaves the picker empty; the flat fields still work.
+        });
+        return () => { cancelled = true; };
+      }, [props.remote]);
 
       const value = snapshot?.value;
       // The active account owns its credential and endpoint; without one the
