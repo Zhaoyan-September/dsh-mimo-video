@@ -99,6 +99,29 @@ MiMo 按账号地区发放**不同的 Base URL 和 Key，两者互不通用**：
 每个引用依次通过 DSH 凭据、进程环境变量、`.env` 解析。所以如果你已经在
 **设置 → 模型** 里配好了 xiaomi，无需再配。
 
+### 多账号 / 多订阅
+
+如果你有多个小米账号或不同套餐（例如 Token Plan 包月 + 按量付费兜底），可以配置多个**账号预设**：
+
+```yaml
+accounts:
+  main:
+    apiKeyEnv: XIAOMI_TOKEN_PLAN_CN_API_KEY
+    baseURL: https://token-plan-cn.xiaomimimo.com/v1
+  metered:
+    apiKeyEnv: MIMO_API_KEY
+    baseURL: https://api.xiaomimimo.com/v1
+activeAccount: main
+```
+
+每个预设**同时绑定凭据和地址**，所以两者的配对不会出错。设置页顶部会显示当前使用的账号。
+
+**选中的账号是独占的**：插件只查找它指定的那一个凭据引用，不会回退到其他账号的密钥。这样你不会在不知情的情况下用掉另一个账号的配额。如果该凭据未配置，错误信息会指名是哪个账号。
+
+**配额用尽时不会自动切换**：返回 429 时会提示还有哪些账号可选，由你决定换哪一个——自动切换会在你不知情的情况下消耗另一个订阅。
+
+不配置 `accounts` 时，仍使用单一的 `apiKeyEnv` / `baseURL`，行为与之前一致。
+
 MiMo 还提供 Anthropic 协议接口和 Batch 接口，**均不支持视频**，本插件只用 OpenAI 兼容协议。
 
 ## 配置项

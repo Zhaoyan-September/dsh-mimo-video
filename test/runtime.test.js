@@ -20,6 +20,8 @@ const {
   MIMO_MAX_EMBEDDED_BYTES,
   BASE_URL_PRESETS,
   resolveConfig,
+  assertAccountSelectable,
+  resolveApiKey,
   readEnvFile,
   readCompletion,
   readProviderError,
@@ -157,6 +159,14 @@ describe('configuration', () => {
     assert.equal(config.timeoutMs, 600_000)
   })
 
+  it('keeps the flat pair when no account is selected', () => {
+    const config = resolveConfig(plainConfig())
+    assert.equal(config.account, undefined)
+    assert.deepEqual(config.accountNames, [])
+    assert.equal(config.baseURL, 'https://api.xiaomimimo.com/v1')
+    assert.doesNotThrow(() => assertAccountSelectable(config))
+  })
+
   it('converts seconds and megabytes to the internal units', () => {
     const config = resolveConfig(plainConfig({ timeoutSeconds: 90, maxLocalMegabytes: 12 }))
     assert.equal(config.timeoutMs, 90_000)
@@ -186,6 +196,43 @@ describe('.env parsing', () => {
 
   it('returns nothing for a missing file', () => {
     assert.deepEqual(readEnvFile(join(scratch, 'absent.env')), {})
+  })
+})
+
+describe('credential lookup', () => {
+  /**
+   * A stub context whose credential service serves a fixed store.
+   * @param store - reference to value.
+   * @returns a context-like object.
+   */
+  const ctxWith = (store) => ({
+    get: (name) => (name === 'credentials' ? {
+      readRecord: async () => undefined,
+      resolve: async (ref) => (store[ref] === undefined ? undefined : { value: store[ref] }),
+    } : undefined),
+  })
+  const store = { XIAOMI_TOKEN_PLAN_CN_API_KEY: 'tp-plan-key', MIMO_API_KEY: 'metered-key' }
+
+  it('falls back to other references for a single-account setup', async () => {
+    const hit = await resolveApiKey(ctxWith(store), 'NOT_CONFIGURED', undefined)
+    assert.equal(hit.key, 'tp-plan-key')
+    assert.equal(hit.ref, 'XIAOMI_TOKEN_PLAN_CN_API_KEY')
+  })
+
+  it('uses only the named reference for an exclusive account', async () => {
+    const hit = await resolveApiKey(ctxWith(store), 'MIMO_API_KEY', undefined, { exclusive: true })
+    assert.equal(hit.key, 'metered-key')
+    assert.equal(hit.ref, 'MIMO_API_KEY')
+  })
+
+  it('refuses to borrow another account key when the named one is missing', async () => {
+    const hit = await resolveApiKey(
+      ctxWith({ XIAOMI_TOKEN_PLAN_CN_API_KEY: 'tp-plan-key' }),
+      'MIMO_API_KEY',
+      undefined,
+      { exclusive: true },
+    )
+    assert.equal(hit, undefined)
   })
 })
 
@@ -259,6 +306,8 @@ function plainConfig(overrides = {}) {
     mediaResolution: 'default',
     maxLocalMegabytes: 35,
     timeoutSeconds: 600,
+    activeAccount: '',
+    accounts: {},
     ...overrides,
   }
   const ref = (value) => ({ get: () => value })
@@ -270,5 +319,7 @@ function plainConfig(overrides = {}) {
     mediaResolution: ref(values.mediaResolution),
     maxLocalMegabytes: ref(values.maxLocalMegabytes),
     timeoutSeconds: ref(values.timeoutSeconds),
+    activeAccount: ref(values.activeAccount),
+    accounts: ref(values.accounts),
   }
 }

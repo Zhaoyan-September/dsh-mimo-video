@@ -114,15 +114,33 @@ export const Config = z.object({
     .description('MiMo model id sent as the request `model`.')
     .default('mimo-v2.6-flash')
     .volatile(),
+  activeAccount: z.string()
+    .description('Which entry of `accounts` to use. Empty means the single `apiKeyEnv`/`baseURL` pair below.')
+    .default('')
+    .volatile(),
+  accounts: z.dict(z.object({
+    apiKeyEnv: z.string()
+      .role('credential-ref')
+      .description('Credential reference for this account.')
+      .default('MIMO_API_KEY'),
+    baseURL: z.string()
+      .description('Endpoint this account\'s key belongs to. A `tp-` Token Plan key only works against its'
+        + ' regional token-plan host.')
+      .default(BASE_URL_PRESETS['pay-as-you-go']),
+  }))
+    .description('Named accounts, each pairing a credential reference with the endpoint that key belongs to.'
+      + ' Add one per MiMo subscription; `activeAccount` selects the one in use.')
+    .default({})
+    .volatile(),
   baseURL: z.string()
-    .description('Endpoint base URL; `/chat/completions` is appended. A `tp-` Token Plan key only works'
-      + ' against its regional token-plan host, not api.xiaomimimo.com; the pair must match.')
+    .description('Endpoint base URL when no named account is selected; `/chat/completions` is appended.'
+      + ' A `tp-` Token Plan key only works against its regional token-plan host, not api.xiaomimimo.com.')
     .default(BASE_URL_PRESETS['pay-as-you-go'])
     .volatile(),
   apiKeyEnv: z.string()
     .role('credential-ref')
-    .description('Credential reference for the MiMo API key, resolved through DSH credentials then the environment. '
-      + 'A key already configured on Settings > Models under any MiMo provider reference is found too.')
+    .description('Credential reference used when no named account is selected, resolved through DSH'
+      + ' credentials then the environment.')
     .default('MIMO_API_KEY')
     .volatile(),
   fps: z.number()
@@ -157,15 +175,41 @@ export const Config = z.object({
  * @returns detached scalar configuration.
  */
 function resolveConfig(config) {
+  const accounts = config.accounts.get() ?? {}
+  const wanted = config.activeAccount.get() ?? ''
+  const selected = wanted === '' ? undefined : accounts[wanted]
   return {
     model: config.model.get(),
-    baseURL: config.baseURL.get(),
-    apiKeyEnv: config.apiKeyEnv.get(),
+    // A named account owns both its credential and its endpoint, so the pair
+    // can never be mixed up; the flat fields serve a single-account setup.
+    baseURL: selected?.baseURL ?? config.baseURL.get(),
+    apiKeyEnv: selected?.apiKeyEnv ?? config.apiKeyEnv.get(),
+    account: wanted === '' ? undefined : wanted,
+    accountNames: Object.keys(accounts),
     fps: config.fps.get(),
     mediaResolution: config.mediaResolution.get(),
     maxLocalBytes: config.maxLocalMegabytes.get() * 1_000_000,
     timeoutMs: config.timeoutSeconds.get() * 1_000,
   }
+}
+
+/**
+ * Reject a selected account that no longer exists.
+ *
+ * Reported before the request so a renamed or deleted preset names itself,
+ * instead of failing later as a missing credential.
+ * @param config - the resolved configuration.
+ * @throws MimoVideoError when `activeAccount` names no configured account.
+ */
+function assertAccountSelectable(config) {
+  if (config.account === undefined || config.accountNames.includes(config.account)) return
+  const known = config.accountNames.length === 0
+    ? 'no accounts are configured'
+    : `configured accounts: ${config.accountNames.join(', ')}`
+  throw new MimoVideoError(
+    `account "${config.account}" is not configured; ${known}. Pick one on Settings > MiMo video`,
+    'MIMO_VIDEO_UNKNOWN_ACCOUNT',
+  )
 }
 
 /**
@@ -219,11 +263,15 @@ const FALLBACK_KEY_REFS = [
  * @param ctx - plugin context providing the optional credential service.
  * @param ref - the configured credential reference (environment-variable name).
  * @param cwd - session working directory, searched for `.env` after the launch environment.
+ * @param options - `exclusive` restricts the lookup to `ref` alone, for a named account.
  * @returns the key and the reference that supplied it, or `undefined` when nothing is configured.
  */
-async function resolveApiKey(ctx, ref, cwd) {
+async function resolveApiKey(ctx, ref, cwd, { exclusive = false } = {}) {
   const credentials = ctx.get('credentials')
-  const refs = [...new Set([ref, ...FALLBACK_KEY_REFS].filter((name) => typeof name === 'string' && name !== ''))]
+  // A named account owns exactly one reference: falling back to another
+  // account's key would silently bill a subscription the user did not pick.
+  const candidates = exclusive ? [ref] : [ref, ...FALLBACK_KEY_REFS]
+  const refs = [...new Set(candidates.filter((name) => typeof name === 'string' && name !== ''))]
   const envFiles = []
   if (typeof cwd === 'string' && cwd !== '') envFiles.push(resolve(cwd, '.env'))
   const home = process.env.DSH_HOME
@@ -484,6 +532,7 @@ export function apply(ctx, config) {
     async execute(rawArgs, exec) {
       const args = rawArgs ?? {}
       const config = settings()
+      assertAccountSelectable(config)
       const video = typeof args.video === 'string' ? args.video.trim() : ''
       const question = typeof args.question === 'string' ? args.question.trim() : ''
       if (video === '') throw new MimoVideoError('video must be a non-empty string', 'MIMO_VIDEO_INVALID_ARGS')
@@ -505,11 +554,16 @@ export function apply(ctx, config) {
         ? workingDirectory.get(exec.agent.session)
         : undefined
       const source = await toVideoUrl(video, cwd, config.maxLocalBytes)
-      const credential = await resolveApiKey(ctx, config.apiKeyEnv, cwd)
+      const credential = await resolveApiKey(ctx, config.apiKeyEnv, cwd, { exclusive: config.account !== undefined })
       if (credential === undefined) {
         throw new MimoVideoError(
-          `no MiMo API key: store it as the ${config.apiKeyEnv} credential (Settings > Models stores it for a`
-            + ' provider of that name) or export the same-named environment variable, then retry',
+          `no MiMo API key: store it as the ${config.apiKeyEnv} credential`
+            + (config.account === undefined
+              ? ' (Settings > Models stores it for a provider of that name) or export the same-named'
+                + ' environment variable'
+              : ` for account "${config.account}" (Settings > Models), or point that account at a configured`
+                + ' reference')
+            + ', then retry',
           'MIMO_VIDEO_MISSING_CREDENTIAL',
         )
       }
@@ -539,11 +593,19 @@ export function apply(ctx, config) {
       if (!response.ok) {
         const text = await response.text().catch(() => '')
         const detail = readProviderError(text)
+        const others = config.accountNames.filter((name) => name !== config.account)
+        const switchHint = config.account !== undefined && others.length > 0
+          ? `; if this account is exhausted, switch to ${others.join(' or ')} on Settings > MiMo video`
+          : ''
         const hint = response.status === 401 || response.status === 403
-          ? `check that the ${credential.ref} credential holds a valid MiMo key`
-          : response.status === 413
-            ? 'the video is too large for the provider; pass a public URL or a smaller copy'
-            : 'retry, or switch the model in the plugin configuration'
+          ? `check that the ${credential.ref} credential holds a valid MiMo key, and that its account's`
+            + ' endpoint matches'
+          : response.status === 429
+            ? `account${config.account === undefined ? '' : ` "${config.account}"`} is rate-limited or out of`
+              + ` quota${switchHint}`
+            : response.status === 413
+              ? 'the video is too large for the provider; pass a public URL or a smaller copy'
+              : 'retry, or switch the model in the plugin configuration'
         throw new MimoVideoError(`MiMo returned HTTP ${response.status}: ${detail}; ${hint}`, 'MIMO_VIDEO_PROVIDER_ERROR')
       }
       const completion = readCompletion(await response.json())
@@ -592,6 +654,8 @@ export const internals = {
   BASE_URL_PRESETS,
   FALLBACK_KEY_REFS,
   resolveConfig,
+  assertAccountSelectable,
+  resolveApiKey,
   readEnvFile,
   readCompletion,
   readProviderError,

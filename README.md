@@ -102,6 +102,33 @@ The plugin looks for the key in this order, and uses the first one configured:
 Each is resolved through DSH credentials first, then the process environment, then `.env`. So if
 you already configured xiaomi on **Settings → Models**, nothing more is needed.
 
+### Multiple accounts or subscriptions
+
+If you have more than one MiMo account or plan (for example a Token Plan subscription with pay-as-you-go
+as an overflow), configure named **account presets**:
+
+```yaml
+accounts:
+  main:
+    apiKeyEnv: XIAOMI_TOKEN_PLAN_CN_API_KEY
+    baseURL: https://token-plan-cn.xiaomimimo.com/v1
+  metered:
+    apiKeyEnv: MIMO_API_KEY
+    baseURL: https://api.xiaomimimo.com/v1
+activeAccount: main
+```
+
+Each preset **binds a credential to its endpoint**, so the pair can never be mixed up. The Settings page
+shows which account is in use.
+
+**A selected account is exclusive**: only its own credential reference is read, never another account's
+key. You cannot spend a subscription you did not pick, and a missing key names the account that needs it.
+
+**No automatic failover**: on HTTP 429 the error lists the other accounts you could switch to. Switching
+silently would spend a second subscription without telling you.
+
+Without `accounts`, the single `apiKeyEnv` / `baseURL` pair applies, exactly as before.
+
 MiMo also offers an Anthropic-protocol endpoint and a Batch API; **neither accepts video**, so this
 plugin uses the OpenAI-compatible protocol only.
 

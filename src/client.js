@@ -82,6 +82,9 @@ window.__ModuleLoader__.load({
         keyHint: '来自凭据 {ref}。可在「设置 → 模型」页填写，或设置同名环境变量。',
         keyMismatch: '注意：该凭据看起来属于 Token Plan，而当前接口地址是 {endpoint}。'
           + '两者必须配套，否则会返回 401 Invalid API Key。',
+        accountLabel: '当前账号',
+        accountNone: '使用默认凭据与地址',
+        unknownAccount: '配置里选中的账号「{name}」不存在，请重新选择或检查 accounts 配置。',
         keyUnavailable: '无法读取凭据状态',
         save: '保存',
         saving: '保存中…',
@@ -120,6 +123,9 @@ window.__ModuleLoader__.load({
         keyHint: 'Reference {ref}. Set it on Settings → Models, or export the same-named environment variable.',
         keyMismatch: 'Note: this credential looks like a Token Plan key, but the endpoint is {endpoint}.'
           + ' The two must match, or MiMo answers 401 Invalid API Key.',
+        accountLabel: 'Active account',
+        accountNone: 'Using the default credential and endpoint',
+        unknownAccount: 'The selected account "{name}" does not exist. Pick another one, or check the accounts config.',
         keyUnavailable: 'Credential state unavailable',
         save: 'Save',
         saving: 'Saving…',
@@ -283,9 +289,22 @@ window.__ModuleLoader__.load({
       const [credential, setCredential] = useState({ state: 'loading' });
 
       const value = snapshot?.value;
-      // Same candidates the tool resolves at call time.
-      const keyRefs = KEY_REFS;
+      // The active account owns its credential and endpoint; without one the
+      // flat pair applies. Candidates mirror what the tool resolves at call time.
+      const accounts = (value !== null && typeof value === 'object' && value.accounts !== null
+        && typeof value.accounts === 'object') ? value.accounts : {};
+      const activeName = typeof value?.activeAccount === 'string' ? value.activeAccount : '';
+      const activeAccount = activeName !== '' && accounts[activeName] !== undefined
+        ? accounts[activeName]
+        : undefined;
+      const keyRefs = useMemo(() => {
+        const configured = typeof activeAccount?.apiKeyEnv === 'string'
+          ? activeAccount.apiKeyEnv
+          : (typeof value?.apiKeyEnv === 'string' ? value.apiKeyEnv : '');
+        return [...new Set([configured, ...KEY_REFS].filter((ref) => typeof ref === 'string' && ref !== ''))];
+      }, [activeAccount?.apiKeyEnv, value?.apiKeyEnv]);
       const apiKeyEnv = keyRefs[0];
+      const activeBaseURL = activeAccount !== undefined ? activeAccount.baseURL : value?.baseURL;
 
       // Reset the draft whenever the Host publishes a new accepted section, so
       // an external edit never silently merges into unsaved local input.
@@ -344,6 +363,10 @@ window.__ModuleLoader__.load({
       if (form === undefined || snapshot === undefined || snapshot.status === 'loading') {
         return h('div', { style: styles.page }, h('p', { style: styles.muted }, copy.loading));
       }
+      if (activeName !== '' && activeAccount === undefined) {
+        return h('div', { style: styles.page },
+          h('p', { style: styles.muted }, copy.unknownAccount.replace('{name}', activeName)));
+      }
       if (snapshot.status === 'unavailable') {
         return h('div', { style: styles.page },
           h('p', { style: styles.muted }, copy.unavailable.replace('{ids}', ENTRY_IDS.join(' / '))));
@@ -365,15 +388,17 @@ window.__ModuleLoader__.load({
         ]),
         h('div', { key: 'key', style: styles.card }, [
           h('div', { key: 'label', style: styles.labelRow }, copy.key),
+          h('div', { key: 'account', style: styles.help },
+            `${copy.accountLabel}: ${activeAccount === undefined ? copy.accountNone : activeName}`),
           h('div', { key: 'state' }, h('span', { style: styles.badge(tone) }, [
             h('span', { key: 'dot', style: styles.dot(tone) }),
             h('span', { key: 'text' }, keyLabel),
           ])),
           h('div', { key: 'hint', style: styles.help },
             copy.keyHint.replace('{ref}', credential.ref ?? apiKeyEnv)),
-          credential.state === 'configured' && isTokenPlanRef(credential.ref) !== isTokenPlanHost(value?.baseURL)
+          credential.state === 'configured' && isTokenPlanRef(credential.ref) !== isTokenPlanHost(activeBaseURL)
             ? h('div', { key: 'mismatch', style: { ...styles.help, opacity: 0.9 } },
-              copy.keyMismatch.replace('{endpoint}', String(value?.baseURL ?? '')))
+              copy.keyMismatch.replace('{endpoint}', String(activeBaseURL ?? '')))
             : null,
         ]),
         h('div', { key: 'form', style: styles.card }, [
