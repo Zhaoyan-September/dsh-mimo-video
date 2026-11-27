@@ -1,0 +1,16 @@
+# MiMo video: the `mimo_video` tool, configured in Settings > MiMo video.
+#
+# The entry id `mimo-video` is also the settings namespace the client page edits.
+# Only deployment facts live here; the API key is never stored in this file.
+#
+# `apiKeyEnv` and `baseURL` are deliberately left unset so the plugin schema
+# defaults apply (a value here would override them). Set them in the UI, or
+# uncomment to pin a deployment:
+#
+#   apiKeyEnv: MIMO_API_KEY          # default: XIAOMI_TOKEN_PLAN_CN_API_KEY
+#   baseURL: https://api.xiaomimimo.com/v1   # default: token-plan-cn host
+- insert:
+    - id: mimo-video
+      name: '@vainhappy/dsh-mimo-video'
+      config:
+        model: mimo-v2.6-flash

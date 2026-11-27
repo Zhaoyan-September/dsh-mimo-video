@@ -1,0 +1,63 @@
+{
+  "name": "@vainhappy/dsh-mimo-video",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Video understanding for DeepSeek Harness through the Xiaomi MiMo video API",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/index.js && node --check src/runtime.js && node --check src/client.js"
+  },
+  "license": "MIT",
+  "author": "vainhappy <vainhappy@users.noreply.github.com> (https://github.com/vainhappy)",
+  "homepage": "https://github.com/vainhappy/dsh-mimo-video#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vainhappy/dsh-mimo-video.git"
+  },
+  "bugs": {
+    "url": "https://github.com/vainhappy/dsh-mimo-video/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "mimo",
+    "xiaomi",
+    "video",
+    "video-understanding",
+    "multimodal"
+  ],
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE",
+    "test"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}

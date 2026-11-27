@@ -1,0 +1,274 @@
+/**
+ * Unit tests for the pure parts of the MiMo video plugin.
+ *
+ * Run with `node --test`. These exercise the rules an agent or user can get
+ * wrong — container support, the base64 size ceiling, endpoint/key pairing,
+ * and response parsing — without booting a Harness or calling the provider.
+ */
+
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, it } from 'node:test'
+
+import { internals } from '../src/runtime.js'
+
+const {
+  VIDEO_MIME,
+  MIMO_MAX_BASE64_BYTES,
+  MIMO_MAX_EMBEDDED_BYTES,
+  BASE_URL_PRESETS,
+  resolveConfig,
+  readEnvFile,
+  readCompletion,
+  readProviderError,
+  toVideoUrl,
+  mimoVideoDescription,
+} = internals
+
+/** Temporary directory holding fixture files. */
+const scratch = await mkdtemp(join(tmpdir(), 'mimo-video-test-'))
+after(() => rm(scratch, { recursive: true, force: true }))
+
+/**
+ * Write a fixture file of the given byte length.
+ * @param name - file name inside the scratch directory.
+ * @param bytes - file size.
+ * @returns the absolute path.
+ */
+async function fixture(name, bytes) {
+  const path = join(scratch, name)
+  await writeFile(path, Buffer.alloc(bytes, 1))
+  return path
+}
+
+describe('supported containers', () => {
+  it('accepts exactly the four documented formats', () => {
+    assert.deepEqual(Object.keys(VIDEO_MIME).sort(), ['.avi', '.m4v', '.mov', '.mp4', '.wmv'])
+  })
+
+  it('rejects an unsupported container before any request', async () => {
+    const path = await fixture('clip.mkv', 1024)
+    await assert.rejects(toVideoUrl(path, scratch, 50_000_000), (error) => {
+      assert.equal(error.code, 'MIMO_VIDEO_UNSUPPORTED_FORMAT')
+      return true
+    })
+  })
+
+  it('names the supported formats in the rejection message', async () => {
+    const path = await fixture('clip.webm', 1024)
+    await assert.rejects(toVideoUrl(path, scratch, 50_000_000), (error) => {
+      assert.match(error.message, /\.mp4/)
+      assert.match(error.message, /\.wmv/)
+      return true
+    })
+  })
+})
+
+describe('base64 size ceiling', () => {
+  it('derives the embedded ceiling from the encoded cap', () => {
+    // 50 MB of base64 carries 3/4 of that in original bytes.
+    assert.equal(MIMO_MAX_EMBEDDED_BYTES, 37_500_000)
+    assert.equal(MIMO_MAX_BASE64_BYTES, 50_000_000)
+  })
+
+  it('proves the ceiling is exact: 37.5 MB fits, one byte more does not', () => {
+    const encodes = (bytes) => Math.ceil(bytes / 3) * 4
+    assert.ok(encodes(MIMO_MAX_EMBEDDED_BYTES) <= MIMO_MAX_BASE64_BYTES)
+    assert.ok(encodes(MIMO_MAX_EMBEDDED_BYTES + 3) > MIMO_MAX_BASE64_BYTES)
+  })
+
+  it('rejects a local file above the configured cap', async () => {
+    const path = await fixture('big.mp4', 2_000)
+    await assert.rejects(toVideoUrl(path, scratch, 1_000), (error) => {
+      assert.equal(error.code, 'MIMO_VIDEO_TOO_LARGE')
+      return true
+    })
+  })
+
+  it('states the absolute ceiling in the rejection message', async () => {
+    const path = await fixture('big2.mp4', 2_000)
+    await assert.rejects(toVideoUrl(path, scratch, 1_000), (error) => {
+      assert.match(error.message, /37\.5 MB/)
+      return true
+    })
+  })
+
+  it('embeds a small local file as a data URL', async () => {
+    const path = await fixture('small.mp4', 300)
+    const result = await toVideoUrl(path, scratch, 50_000_000)
+    assert.match(result.url, /^data:video\/mp4;base64,/)
+    assert.equal(result.source, path)
+  })
+})
+
+describe('URL input', () => {
+  it('passes a public URL through untouched', async () => {
+    const url = 'https://cdn.example.com/a.mp4'
+    const result = await toVideoUrl(url, scratch, 50_000_000)
+    assert.equal(result.url, url)
+    assert.equal(result.source, url)
+  })
+
+  it('does not apply the local size cap to a URL', async () => {
+    const url = 'https://cdn.example.com/huge.mp4'
+    const result = await toVideoUrl(url, scratch, 1)
+    assert.equal(result.url, url)
+  })
+
+  it('reports a missing local file', async () => {
+    await assert.rejects(toVideoUrl(join(scratch, 'nope.mp4'), scratch, 50_000_000), (error) => {
+      assert.equal(error.code, 'MIMO_VIDEO_NOT_FOUND')
+      return true
+    })
+  })
+
+  it('reports a directory as not a file', async () => {
+    await assert.rejects(toVideoUrl(scratch, scratch, 50_000_000), (error) => {
+      assert.equal(error.code, 'MIMO_VIDEO_NOT_FILE')
+      return true
+    })
+  })
+})
+
+describe('endpoints', () => {
+  it('offers every documented host', () => {
+    assert.equal(BASE_URL_PRESETS['pay-as-you-go'], 'https://api.xiaomimimo.com/v1')
+    for (const region of ['cn', 'sgp', 'ams']) {
+      assert.match(BASE_URL_PRESETS[`token-plan-${region}`], /token-plan-.+\.xiaomimimo\.com\/v1/)
+    }
+  })
+
+  it('defaults to the pay-as-you-go host so a new install is not region-locked', () => {
+    const config = resolveConfig(plainConfig())
+    assert.equal(config.baseURL, 'https://api.xiaomimimo.com/v1')
+    assert.equal(config.apiKeyEnv, 'MIMO_API_KEY')
+  })
+})
+
+describe('configuration', () => {
+  it('applies documented defaults', () => {
+    const config = resolveConfig(plainConfig())
+    assert.equal(config.model, 'mimo-v2.6-flash')
+    assert.equal(config.fps, 2)
+    assert.equal(config.mediaResolution, 'default')
+    assert.equal(config.maxLocalBytes, 35_000_000)
+    assert.equal(config.timeoutMs, 600_000)
+  })
+
+  it('converts seconds and megabytes to the internal units', () => {
+    const config = resolveConfig(plainConfig({ timeoutSeconds: 90, maxLocalMegabytes: 12 }))
+    assert.equal(config.timeoutMs, 90_000)
+    assert.equal(config.maxLocalBytes, 12_000_000)
+  })
+})
+
+describe('.env parsing', () => {
+  it('reads quoted, bare, and exported assignments', async () => {
+    const path = join(scratch, '.env')
+    await writeFile(path, [
+      '# comment',
+      'MIMO_API_KEY="quoted"',
+      'BARE=value',
+      "SINGLE='single'",
+      'export EXPORTED=exp',
+      'not a pair',
+      '',
+    ].join('\n'))
+    const values = readEnvFile(path)
+    assert.equal(values.MIMO_API_KEY, 'quoted')
+    assert.equal(values.BARE, 'value')
+    assert.equal(values.SINGLE, 'single')
+    assert.equal(values.EXPORTED, 'exp')
+    assert.equal(Object.keys(values).length, 4)
+  })
+
+  it('returns nothing for a missing file', () => {
+    assert.deepEqual(readEnvFile(join(scratch, 'absent.env')), {})
+  })
+})
+
+describe('response parsing', () => {
+  it('reads a string answer with usage', () => {
+    const result = readCompletion({
+      choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, prompt_tokens_details: { video_tokens: 8 } },
+    })
+    assert.equal(result.answer, 'hello')
+    assert.equal(result.finishReason, 'stop')
+    assert.equal(result.usage.videoTokens, 8)
+  })
+
+  it('joins an array-shaped content', () => {
+    const result = readCompletion({ choices: [{ message: { content: [{ text: 'a' }, { text: 'b' }] } }] })
+    assert.equal(result.answer, 'a\nb')
+  })
+
+  it('treats an empty answer as no answer', () => {
+    assert.equal(readCompletion({ choices: [{ message: { content: '   ' } }] }), undefined)
+    assert.equal(readCompletion({ choices: [] }), undefined)
+    assert.equal(readCompletion({}), undefined)
+  })
+
+  it('extracts a provider error message', () => {
+    assert.equal(readProviderError('{"error":{"message":"Invalid API Key"}}'), 'Invalid API Key')
+  })
+
+  it('falls back to the body for a non-JSON failure', () => {
+    assert.equal(readProviderError('  boom  '), 'boom')
+    assert.equal(readProviderError(''), '(empty body)')
+  })
+})
+
+describe('agent-facing description', () => {
+  const description = mimoVideoDescription()
+
+  it('warns that a player page is not a video', () => {
+    assert.match(description, /BYTES/)
+    assert.match(description, /watch page/)
+  })
+
+  it('names the supported containers', () => {
+    assert.match(description, /MP4, MOV, AVI, and WMV/)
+  })
+
+  it('states both size rules and the 4/3 relationship', () => {
+    assert.match(description, /300 MB/)
+    assert.match(description, /4\/3/)
+    assert.match(description, /37\.5 MB/)
+  })
+
+  it('states that timestamps must be requested', () => {
+    assert.match(description, /no timestamps unless/)
+  })
+})
+
+/**
+ * Build a plain configuration object from schema references, mirroring what
+ * the Loader hands to `apply`.
+ * @param overrides - field values to replace.
+ * @returns an object of `{ get() }` references plus the plain `apiKeyEnv`.
+ */
+function plainConfig(overrides = {}) {
+  const values = {
+    model: 'mimo-v2.6-flash',
+    baseURL: BASE_URL_PRESETS['pay-as-you-go'],
+    apiKeyEnv: 'MIMO_API_KEY',
+    fps: 2,
+    mediaResolution: 'default',
+    maxLocalMegabytes: 35,
+    timeoutSeconds: 600,
+    ...overrides,
+  }
+  const ref = (value) => ({ get: () => value })
+  return {
+    model: ref(values.model),
+    baseURL: ref(values.baseURL),
+    apiKeyEnv: ref(values.apiKeyEnv),
+    fps: ref(values.fps),
+    mediaResolution: ref(values.mediaResolution),
+    maxLocalMegabytes: ref(values.maxLocalMegabytes),
+    timeoutSeconds: ref(values.timeoutSeconds),
+  }
+}

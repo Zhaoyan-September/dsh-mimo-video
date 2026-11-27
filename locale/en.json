@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MiMo video understanding",
+    "description": "Adds the `mimo_video` tool: the agent passes a video plus a question, the plugin sends it to Xiaomi MiMo's video-understanding API, and the model's text answer returns to the session. Use it when a question depends on how something moves, happens over time, or is spoken. The video may be a public direct link (up to 300 MB) or a local file (embedded as base64, so roughly 35 MB or less in practice); only MP4/MOV/AVI/WMV are accepted, and the link must serve video bytes rather than a player page. MiMo samples frames at `fps` (0.1-10) and reads them at `media_resolution`; both raise token cost. Settings > MiMo video edits the model id, endpoint, sampling defaults, and timeout. The tool needs a MiMo API key in the `MIMO_API_KEY` credential; the settings page shows whether it is configured but never stores it. Videos and questions go to Xiaomi's servers, and only text comes back: no timestamps unless asked. With the plugin disabled the tool disappears and no video leaves the machine.",
+    "detail": "docs/DETAIL.md"
+  }
+}

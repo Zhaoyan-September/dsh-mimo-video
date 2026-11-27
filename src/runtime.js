@@ -1,0 +1,628 @@
+/**
+ * Shared implementation of the `mimo-video` DSH plugin bundle.
+ *
+ * The bundle links this file into the profile from the workspace, outside any
+ * `node_modules` tree, so it cannot import Harness packages by name. The thin
+ * entry point resolves the Host's `@deepseek-ai/dsh-tools` and
+ * `@deepseek-ai/schemastery` from the DSH installation and hands them here
+ * through {@link bind}, which also builds the exported {@link Config}.
+ * @module @local/dsh-mimo-video
+ */
+
+import { readFile, stat } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
+
+/**
+ * MiMo rejects a base64 data URL whose encoded string exceeds this size.
+ *
+ * Base64 encodes three bytes into four characters, so the string is 4/3 the
+ * file size: a 50 MB (decimal) encoded string carries at most 37.5 MB of
+ * original video. The plugin's own default cap sits below that on purpose, so
+ * an ordinary "about 35 MB" file is not re-encoded only to be refused.
+ */
+const MIMO_MAX_BASE64_BYTES = 50 * 1000 * 1000
+
+/** Largest original file whose base64 encoding still fits {@link MIMO_MAX_BASE64_BYTES}. */
+const MIMO_MAX_EMBEDDED_BYTES = Math.floor(MIMO_MAX_BASE64_BYTES / 4) * 3
+
+/**
+ * Video MIME types by file extension, used to prefix the base64 data URL.
+ *
+ * MiMo documents MP4, MOV, AVI, and WMV only, so any other container is
+ * rejected up front instead of failing mid-request.
+ * https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/multimodal-understanding/video-understanding
+ */
+const VIDEO_MIME = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.wmv': 'video/x-ms-wmv',
+}
+
+/** Tool-definition helper supplied by the Host. */
+let defineToolForHost
+
+/**
+ * Import one shared package from the DSH installation.
+ *
+ * This module lives outside any `node_modules` tree (the profile links the
+ * workspace directory), so a bare specifier cannot resolve. `DSH_INSTALL_DIR`
+ * and the running executable both name the installation that owns the shared
+ * packages.
+ * @param name - the package to import.
+ * @returns the module namespace.
+ */
+async function importShared(name) {
+  const { createRequire } = process.getBuiltinModule('node:module')
+  const { dirname, join, resolve } = process.getBuiltinModule('node:path')
+  const { pathToFileURL } = process.getBuiltinModule('node:url')
+  const anchors = []
+  const installDir = process.env.DSH_INSTALL_DIR
+  if (typeof installDir === 'string' && installDir !== '') anchors.push(join(installDir, 'package.json'))
+  anchors.push(resolve(dirname(process.execPath), '..', 'lib', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
+  const tried = []
+  for (const anchor of anchors) {
+    try {
+      return await import(pathToFileURL(createRequire(anchor).resolve(name)).href)
+    } catch (error) {
+      tried.push(`${anchor}: ${String(error?.code ?? error)}`)
+    }
+  }
+  throw new Error(`mimo-video: cannot resolve ${name} from the DSH installation; tried ${tried.join('; ')}`)
+}
+
+/**
+ * Hand the Host's `defineTool` to this module.
+ * @param toolKit - the `@deepseek-ai/dsh-tools` module namespace.
+ */
+export function bind(toolKit) {
+  defineToolForHost = toolKit?.defineTool
+}
+
+/** The tool's own failure vocabulary, surfaced to the model through `error.code`. */
+class MimoVideoError extends Error {
+  /**
+   * @param message - actionable text describing what failed and what to do next.
+   * @param code - stable failure code.
+   */
+  constructor(message, code) {
+    super(message)
+    this.name = 'MimoVideoError'
+    this.code = code
+  }
+}
+
+/** Reasonable upper bound for `timeoutSeconds`: one hour. */
+const MAX_TIMEOUT_SECONDS = 3_600
+
+/** Default per-request frame sampling rate. */
+const DEFAULT_FPS = 2
+
+/** Default per-frame resolution tier. */
+const DEFAULT_MEDIA_RESOLUTION = 'default'
+
+/**
+ * Endpoint presets.
+ *
+ * MiMo serves the same models over three wire protocols, and Xiaomi issues a
+ * region-specific Base URL + key pair that do not interoperate (mainland,
+ * token-plan, overseas). Only the OpenAI-compatible route exposes the
+ * `video_url` block with `fps` and `media_resolution`, which is what this tool
+ * needs, so the presets stay on that protocol.
+ * https://mimo.mi.com/docs/zh-CN/faq
+ */
+const BASE_URL_PRESETS = {
+  'pay-as-you-go': 'https://api.xiaomimimo.com/v1',
+  'token-plan-cn': 'https://token-plan-cn.xiaomimimo.com/v1',
+  'token-plan-sgp': 'https://token-plan-sgp.xiaomimimo.com/v1',
+  'token-plan-ams': 'https://token-plan-ams.xiaomimimo.com/v1',
+}
+
+/** Schema factory from the DSH installation; see {@link importShared}. */
+const schemaModule = await importShared('@deepseek-ai/schemastery')
+const z = schemaModule.default ?? schemaModule
+
+/**
+ * The plugin's configuration, validated by the Loader at activation.
+ *
+ * Built at module scope on purpose: the Loader captures `plugin.Config` once,
+ * when it loads this module, so a schema assigned later is never seen and the
+ * Settings page cannot find this plugin.
+ *
+ * Only deployment facts live here. The API key is never a config field: it is
+ * a credential reference resolved through DSH credentials and the environment.
+ * Every field is live (`.volatile()`), so the Settings page can change it
+ * without restarting the plugin.
+ */
+export const Config = z.object({
+    model: z.string()
+      .description('MiMo model id sent as the request `model`.')
+      .default('mimo-v2.6-flash')
+      .volatile(),
+    baseURL: z.string()
+      .description('Endpoint base URL; `/chat/completions` is appended. A `tp-` Token Plan key only works'
+        + ' against its regional token-plan host, not api.xiaomimimo.com; the pair must match.')
+      .default(BASE_URL_PRESETS['pay-as-you-go'])
+      .volatile(),
+    apiKeyEnv: z.string()
+      .role('credential-ref')
+      .description('Credential reference for the MiMo API key, resolved through DSH credentials then the environment. '
+        + 'A key already configured on Settings > Models under any MiMo provider reference is found too.')
+      .default('MIMO_API_KEY')
+      .volatile(),
+    fps: z.number()
+      .min(0.1)
+      .max(10)
+      .step(0.1)
+      .description('Frames sampled per second, 0.1 to 10.')
+      .default(DEFAULT_FPS)
+      .volatile(),
+    mediaResolution: z.union(['default', 'max'])
+      .description('Per-frame resolution tier; "max" reads small objects and text better and costs more tokens.')
+      .default(DEFAULT_MEDIA_RESOLUTION)
+      .volatile(),
+    maxLocalMegabytes: z.natural()
+      .min(1)
+      .description('Largest original local video this plugin embeds, in MB. Base64 grows the payload by 4/3,'
+        + ' and MiMo caps the encoded string at 50 MB, so a local file can never exceed about 37.5 MB;'
+        + ' this default stays under that line. Larger files must be passed as a URL.')
+      .default(35)
+      .volatile(),
+    timeoutSeconds: z.natural()
+      .min(1)
+      .max(MAX_TIMEOUT_SECONDS)
+      .description('Per-request timeout in seconds. This is the plugin\'s own budget, not a MiMo limit.')
+      .default(600)
+      .volatile(),
+})
+
+/**
+ * Read the live configuration into plain values.
+ * @param config - the validated plugin configuration.
+ * @returns detached scalar configuration.
+ */
+function resolveConfig(config) {
+  return {
+    model: config.model.get(),
+    baseURL: config.baseURL.get(),
+    apiKeyEnv: config.apiKeyEnv.get(),
+    fps: config.fps.get(),
+    mediaResolution: config.mediaResolution.get(),
+    maxLocalBytes: config.maxLocalMegabytes.get() * 1_000_000,
+    timeoutMs: config.timeoutSeconds.get() * 1_000,
+  }
+}
+
+/**
+ * Read one `.env` file without depending on a parser package.
+ * @param path - absolute file path; a missing or unreadable file yields no entries.
+ * @returns key/value pairs declared in the file.
+ */
+function readEnvFile(path) {
+  const values = {}
+  let text
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch {
+    return values
+  }
+  for (const line of text.split(/\r?\n/u)) {
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/u.exec(trimmed)
+    if (match === null) continue
+    let value = match[2].trim()
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1)
+    }
+    values[match[1]] = value
+  }
+  return values
+}
+
+/**
+ * Credential references tried after the configured one.
+ *
+ * `MIMO_API_KEY` is what Xiaomi's own documentation uses; the rest are the
+ * references the DSH Models page derives from a MiMo provider id, so a key
+ * configured there is found without pointing the plugin at it by hand.
+ */
+const FALLBACK_KEY_REFS = [
+  'XIAOMI_TOKEN_PLAN_CN_API_KEY',
+  'XIAOMI_TOKEN_PLAN_SGP_API_KEY',
+  'XIAOMI_TOKEN_PLAN_AMS_API_KEY',
+  'MIMO_API_KEY',
+  'XIAOMI_API_KEY',
+]
+
+/**
+ * Resolve the MiMo API key through the Harness's own credential precedence.
+ *
+ * The configured reference comes first; a deployment that stored the key under
+ * a different name — for example the reference the Models page derives for a
+ * `xiaomi-token-plan-cn` provider — still works through the fallbacks.
+ * @param ctx - plugin context providing the optional credential service.
+ * @param ref - the configured credential reference (environment-variable name).
+ * @param cwd - session working directory, searched for `.env` after the launch environment.
+ * @returns the key and the reference that supplied it, or `undefined` when nothing is configured.
+ */
+async function resolveApiKey(ctx, ref, cwd) {
+  const credentials = ctx.get('credentials')
+  const refs = [...new Set([ref, ...FALLBACK_KEY_REFS].filter((name) => typeof name === 'string' && name !== ''))]
+  const envFiles = []
+  if (typeof cwd === 'string' && cwd !== '') envFiles.push(resolve(cwd, '.env'))
+  const home = process.env.DSH_HOME
+  if (typeof home === 'string' && home !== '') envFiles.push(resolve(home, '.env'))
+
+  for (const name of refs) {
+    if (credentials !== undefined) {
+      try {
+        const record = await credentials.readRecord(name)
+        const payload = record?.payload
+        if (typeof payload === 'string' && payload.trim() !== '') return { key: payload.trim(), ref: name }
+        if (payload !== null && typeof payload === 'object'
+          && typeof payload.key === 'string' && payload.key.trim() !== '') {
+          return { key: payload.key.trim(), ref: name }
+        }
+      } catch {
+        // A missing or unreadable record falls through to the reference lookups.
+      }
+      try {
+        const hit = await credentials.resolve(name)
+        if (typeof hit?.value === 'string' && hit.value.trim() !== '') {
+          return { key: hit.value.trim(), ref: name }
+        }
+      } catch {
+        // An unresolvable reference falls through to the environment.
+      }
+    }
+    const fromLaunch = process.env[name]
+    if (typeof fromLaunch === 'string' && fromLaunch.trim() !== '') return { key: fromLaunch.trim(), ref: name }
+    for (const file of envFiles) {
+      const value = readEnvFile(file)[name]
+      if (typeof value === 'string' && value.trim() !== '') return { key: value.trim(), ref: name }
+    }
+  }
+  return undefined
+}
+
+/**
+ * Turn the caller's reference into a MiMo `video_url`.
+ * @param reference - public URL, absolute local path, or a local path relative to `cwd`.
+ * @param cwd - session working directory.
+ * @param maxLocalBytes - largest local file the configuration allows to be embedded.
+ * @returns the video URL form and the label reported back.
+ */
+async function toVideoUrl(reference, cwd, maxLocalBytes) {
+  if (/^https?:\/\//iu.test(reference)) {
+    return { url: reference, source: reference }
+  }
+  const path = isAbsolute(reference)
+    ? reference
+    : resolve(typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd(), reference)
+  let info
+  try {
+    info = await stat(path)
+  } catch {
+    throw new MimoVideoError(
+      `cannot read video "${reference}": not found; pass an existing local file path or a public http(s) URL`,
+      'MIMO_VIDEO_NOT_FOUND',
+    )
+  }
+  if (!info.isFile()) {
+    throw new MimoVideoError(`cannot read video "${reference}": not a regular file`, 'MIMO_VIDEO_NOT_FILE')
+  }
+  const mib = (value) => `${Math.round((value / 1000 / 1000) * 10) / 10} MB`
+  if (info.size > maxLocalBytes) {
+    throw new MimoVideoError(
+      `video "${reference}" is ${mib(info.size)}, above the ${mib(maxLocalBytes)} this plugin embeds locally; `
+        + `base64 encoding grows it by a third, so a local file may not exceed ${mib(MIMO_MAX_EMBEDDED_BYTES)} `
+        + `(MiMo caps the encoded string at 50 MB). Use a public URL (up to 300 MB) or a smaller copy.`,
+      'MIMO_VIDEO_TOO_LARGE',
+    )
+  }
+  const dot = path.lastIndexOf('.')
+  const extension = dot > Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) ? path.slice(dot).toLowerCase() : ''
+  const mimeType = VIDEO_MIME[extension]
+  if (mimeType === undefined) {
+    throw new MimoVideoError(
+      `cannot embed "${reference}": unknown video extension "${extension === '' ? '(none)' : extension}"; `
+        + `MiMo accepts ${Object.keys(VIDEO_MIME).join(', ')}, or pass a public URL`,
+      'MIMO_VIDEO_UNSUPPORTED_FORMAT',
+    )
+  }
+  const encoded = (await readFile(path)).toString('base64')
+  if (encoded.length > MIMO_MAX_BASE64_BYTES) {
+    throw new MimoVideoError(
+      `video "${reference}" encodes to ${Math.round(encoded.length / 1e6)} MB of base64, above MiMo's 50 MB limit; `
+        + `a local file must be at most ${mib(MIMO_MAX_EMBEDDED_BYTES)}. Host it at a public URL instead`,
+      'MIMO_VIDEO_TOO_LARGE',
+    )
+  }
+  return { url: `data:${mimeType};base64,${encoded}`, source: path }
+}
+
+/**
+ * Extract the assistant text and token usage from one MiMo chat completion.
+ * @param body - parsed response body.
+ * @returns the answer and reported usage, or `undefined` when the answer is empty.
+ */
+function readCompletion(body) {
+  const choices = Array.isArray(body?.choices) ? body.choices : []
+  const first = choices[0]
+  const rawContent = first?.message?.content
+  let answer
+  if (typeof rawContent === 'string') {
+    answer = rawContent
+  } else if (Array.isArray(rawContent)) {
+    answer = rawContent
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .filter((text) => text !== '')
+      .join('\n')
+  }
+  if (typeof answer !== 'string' || answer.trim() === '') return undefined
+  const usage = body?.usage
+  const details = usage?.prompt_tokens_details
+  const count = (value) => (typeof value === 'number' ? value : null)
+  return {
+    answer: answer.trim(),
+    finishReason: typeof first?.finish_reason === 'string' ? first.finish_reason : null,
+    usage: {
+      promptTokens: count(usage?.prompt_tokens),
+      completionTokens: count(usage?.completion_tokens),
+      totalTokens: count(usage?.total_tokens),
+      videoTokens: count(details?.video_tokens),
+      audioTokens: count(details?.audio_tokens),
+    },
+  }
+}
+
+/**
+ * Read the provider's error text out of a failed response body.
+ * @param text - raw response body.
+ * @returns a short message, falling back to the raw text.
+ */
+function readProviderError(text) {
+  try {
+    const body = JSON.parse(text)
+    const message = body?.error?.message ?? body?.message
+    if (typeof message === 'string' && message.trim() !== '') return message.trim()
+  } catch {
+    // Not JSON: report the truncated body instead.
+  }
+  const trimmed = text.trim()
+  return trimmed === '' ? '(empty body)' : trimmed.slice(0, 500)
+}
+
+/** Model-facing description of the tool. */
+function mimoVideoDescription() {
+  return 'Ask a question about one video and get the MiMo video-understanding model\'s written answer. '
+    // Accepted input
+    + '`video` takes either a public http(s) media URL or a local video file path (absolute, or relative to the '
+    + 'session workspace). '
+    // Direct links only
+    + 'It must point at the video BYTES, not at a page that plays them: a share/watch page '
+    + '(video sites, cloud-drive preview pages, SPA players) cannot be fetched by the provider. Resolve such a page to '
+    + 'its direct media URL first, and note that download links needing cookies, a Referer, or a signed/expiring token '
+    + 'will fail server-side even when they open in a browser. '
+    // Format
+    + `Supported containers are MP4, MOV, AVI, and WMV; anything else is rejected before the request. `
+    // Size
+    + 'Size follows the route you choose. A public URL is fetched by the provider itself, so all 300 MB of the '
+    + 'file is usable and nothing is encoded. A local file is embedded as base64, which turns 3 bytes into 4 '
+    + 'characters, so the encoded string is 4/3 the file size; MiMo caps that string at 50 MB, so a local file can '
+    + 'never exceed 37.5 MB. Prefer a URL for anything large, and re-encode rather than passing an oversized file. '
+    // Sampling
+    + 'MiMo samples frames at `fps` (0.1-10, default 2) and reads each frame at `media_resolution` '
+    + '(`default`/`max`), so raise `fps` for action or timing detail and `media_resolution` for small objects and text; '
+    + 'both raise token cost. '
+    // Answer shape
+    + 'Only the answer text comes back: it carries no timestamps unless the question asks for them, and the model does '
+    + 'not transcribe audio unless asked. Ask for a specific output shape (timestamps, per-scene, a summary of N points) '
+    + 'when the consumer needs one. '
+    // Long input
+    + 'The request is synchronous and can take tens of seconds per video; very long videos may exceed the configured '
+    + 'timeout, so analyse a shorter excerpt when a single call is not enough.'
+}
+
+/**
+ * Present a call by its question, with the video shown as expanded detail.
+ * @param args - parsed call arguments.
+ * @returns a generic card naming the video being analysed.
+ */
+function presentCall(args) {
+  const video = typeof args?.video === 'string' ? args.video : ''
+  const question = typeof args?.question === 'string' ? args.question : ''
+  const short = video.length > 72 ? `${video.slice(0, 69)}...` : video
+  return {
+    card: 'generic',
+    title: question === '' ? 'Ask MiMo about a video' : `Ask MiMo about ${short}`,
+    kind: 'read',
+    rawInput: video,
+    content: question === '' ? undefined : [{ type: 'text', text: question }],
+  }
+}
+
+/**
+ * Register the `mimo_video` tool.
+ * @param ctx - plugin context.
+ * @param config - the validated configuration produced by {@link Config}.
+ */
+export function apply(ctx, config) {
+  const defineTool = defineToolForHost
+  if (typeof defineTool !== 'function') {
+    throw new Error('mimo-video: the Host did not provide @deepseek-ai/dsh-tools defineTool')
+  }
+  // Every field is live, so the values the Settings page saves apply to the
+  // next call; nothing here captures a snapshot of the configuration.
+  const settings = () => resolveConfig(config)
+
+  const tool = defineTool({
+    name: 'mimo_video',
+    description: mimoVideoDescription(),
+    parameters: {
+      video: {
+        type: 'string',
+        required: true,
+        description: 'Public http(s) video URL, or a local video file path (absolute, or relative to the session workspace).',
+      },
+      question: {
+        type: 'string',
+        required: true,
+        description: 'What to answer about the video. Ask for timestamps explicitly when the answer needs them.',
+      },
+      fps: {
+        type: 'number',
+        description: `Frames sampled per second, 0.1 to 10 (default ${DEFAULT_FPS}). Higher is more precise over time and costs more tokens.`,
+      },
+      media_resolution: {
+        type: 'string',
+        enum: ['default', 'max'],
+        description: `Per-frame resolution tier (default ${DEFAULT_MEDIA_RESOLUTION}): "max" reads small objects and text better and costs more tokens.`,
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          answer: { type: 'string', required: true },
+          model: { type: 'string', required: true },
+          source: { type: 'string', required: true },
+          finishReason: { type: 'string' },
+          usage: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              promptTokens: { type: 'integer' },
+              completionTokens: { type: 'integer' },
+              totalTokens: { type: 'integer' },
+              videoTokens: { type: 'integer' },
+              audioTokens: { type: 'integer' },
+            },
+          },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: value.answer }],
+      presentationMeta: (_args, value) => ({ model: value.model, source: value.source }),
+    },
+    async execute(rawArgs, exec) {
+      const args = rawArgs ?? {}
+      const config = settings()
+      const video = typeof args.video === 'string' ? args.video.trim() : ''
+      const question = typeof args.question === 'string' ? args.question.trim() : ''
+      if (video === '') throw new MimoVideoError('video must be a non-empty string', 'MIMO_VIDEO_INVALID_ARGS')
+      if (question === '') throw new MimoVideoError('question must be a non-empty string', 'MIMO_VIDEO_INVALID_ARGS')
+      const fps = args.fps === undefined ? config.fps : args.fps
+      if (!(typeof fps === 'number' && fps >= 0.1 && fps <= 10)) {
+        throw new MimoVideoError(`fps must be a number between 0.1 and 10, got ${JSON.stringify(fps)}`, 'MIMO_VIDEO_INVALID_ARGS')
+      }
+      const mediaResolution = args.media_resolution === undefined ? config.mediaResolution : args.media_resolution
+      if (mediaResolution !== 'default' && mediaResolution !== 'max') {
+        throw new MimoVideoError(
+          `media_resolution must be "default" or "max", got ${JSON.stringify(mediaResolution)}`,
+          'MIMO_VIDEO_INVALID_ARGS',
+        )
+      }
+
+      const workingDirectory = ctx.get('workingDirectory')
+      const cwd = exec.agent !== undefined && workingDirectory !== undefined
+        ? workingDirectory.get(exec.agent.session)
+        : undefined
+      const source = await toVideoUrl(video, cwd, config.maxLocalBytes)
+      const credential = await resolveApiKey(ctx, config.apiKeyEnv, cwd)
+      if (credential === undefined) {
+        throw new MimoVideoError(
+          `no MiMo API key: store it as the ${config.apiKeyEnv} credential (Settings > Models stores it for a`
+            + ' provider of that name) or export the same-named environment variable, then retry',
+          'MIMO_VIDEO_MISSING_CREDENTIAL',
+        )
+      }
+      exec.signal.throwIfAborted()
+
+      const url = `${config.baseURL.replace(/\/+$/u, '')}/chat/completions`
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${credential.key}`,
+        },
+        body: JSON.stringify({
+          model: config.model,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'video_url', video_url: { url: source.url }, fps, media_resolution: mediaResolution },
+              { type: 'text', text: question },
+            ],
+          }],
+          max_completion_tokens: 16384,
+          stream: false,
+        }),
+        signal: AbortSignal.any([exec.signal, AbortSignal.timeout(config.timeoutMs)]),
+      })
+      if (!response.ok) {
+        const text = await response.text().catch(() => '')
+        const detail = readProviderError(text)
+        const hint = response.status === 401 || response.status === 403
+          ? `check that the ${credential.ref} credential holds a valid MiMo key`
+          : response.status === 413
+            ? 'the video is too large for the provider; pass a public URL or a smaller copy'
+            : 'retry, or switch the model in the plugin configuration'
+        throw new MimoVideoError(`MiMo returned HTTP ${response.status}: ${detail}; ${hint}`, 'MIMO_VIDEO_PROVIDER_ERROR')
+      }
+      const completion = readCompletion(await response.json())
+      if (completion === undefined) {
+        throw new MimoVideoError('MiMo returned no text answer; rephrase the question and retry', 'MIMO_VIDEO_EMPTY_RESPONSE')
+      }
+      const usage = {}
+      for (const [key, value] of Object.entries(completion.usage)) {
+        if (value !== null) usage[key] = value
+      }
+      return {
+        answer: completion.answer,
+        model: config.model,
+        source: source.source,
+        ...completion.finishReason === null ? {} : { finishReason: completion.finishReason },
+        ...Object.keys(usage).length === 0 ? {} : { usage },
+      }
+    },
+    presentCall,
+  })
+
+  const dispose = ctx.tools.register(tool)
+
+  // The Web client ships its own page for this entry id, so the generated
+  // schema form stays off. Optional: a composition without Settings keeps the
+  // tool working and simply has no page.
+  ctx.inject(['settings'], (child) => {
+    child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
+  })
+
+  return () => {
+    dispose()
+  }
+}
+
+/**
+ * Internals exposed for the test suite only.
+ *
+ * These are pure helpers with no Host dependency, so tests can exercise the
+ * size, format, and response rules without booting a Harness.
+ */
+export const internals = {
+  VIDEO_MIME,
+  MIMO_MAX_BASE64_BYTES,
+  MIMO_MAX_EMBEDDED_BYTES,
+  BASE_URL_PRESETS,
+  FALLBACK_KEY_REFS,
+  resolveConfig,
+  readEnvFile,
+  readCompletion,
+  readProviderError,
+  toVideoUrl,
+  mimoVideoDescription,
+  presentCall,
+}
