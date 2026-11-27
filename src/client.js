@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
         intro: '`mimo_video` 工具把视频交给小米 MiMo 的视频理解模型。凭据和接口地址沿用「设置 → 模型」中的配置，本页只调整调用参数。',
         providerLabel: '模型提供商',
         providerHelp: '从「设置 → 模型」选择已配置的 MiMo 提供商。选中后，凭据和接口地址自动沿用，无需再填。',
-        providerNone: '（未选择）',
+        noKey: '未配置密钥',
         providerEmpty: '「设置 → 模型」里还没有 MiMo 相关的提供商。请先到那里添加并配置 API Key。',
         recipe: '调用参数',
         model: '模型 ID',
@@ -52,7 +52,8 @@ window.__ModuleLoader__.load({
         intro: 'The `mimo_video` tool sends a video to Xiaomi MiMo. Credentials and endpoint come from Settings > Models; this page only adjusts call parameters.',
         providerLabel: 'Model provider',
         providerHelp: 'Pick a MiMo provider already configured on Settings > Models. Its credential and endpoint are reused automatically.',
-        providerNone: '(none selected)',
+        noKey: '未配置密钥',
+        noKey: 'no API key',
         providerEmpty: 'No MiMo provider is configured on Settings > Models yet. Add one there first.',
         recipe: 'Call parameters',
         model: 'Model id',
@@ -167,11 +168,47 @@ window.__ModuleLoader__.load({
         let cancelled = false;
         const remote = props.remote;
         if (remote?.llm?.listConfigurableProviders === undefined) return () => { cancelled = true; };
-        void remote.llm.listConfigurableProviders().then((response) => {
-          if (cancelled || response === undefined || response.ok !== true) return;
-          setProviders((response.value ?? [])
-            .filter((entry) => /xiaomi|mimo/i.test(String(entry?.provider ?? '')))
-            .map((entry) => ({ id: String(entry.provider), label: String(entry.displayName ?? entry.provider) })));
+
+        // Read both the provider directory and the actual settings to distinguish
+        // "configured" from "only in catalog". Only configured providers appear.
+        Promise.all([
+          remote.llm.listConfigurableProviders(),
+          remote.settings?.describe?.() ?? Promise.resolve({ ok: false }),
+        ]).then(([dirResp, settingsResp]) => {
+          if (cancelled) return;
+          if (dirResp === undefined || dirResp.ok !== true) return;
+
+          // Build a set of provider ids that actually exist in the pi-ai settings
+          const configuredIds = new Set();
+          const providerProfiles = {};
+          if (settingsResp?.ok === true) {
+            for (const ns of (settingsResp.value?.namespaces ?? [])) {
+              if (ns.ns === 'llm-pi-ai') {
+                const provs = ns.value?.providers ?? {};
+                for (const [id, profile] of Object.entries(provs)) {
+                  configuredIds.add(id);
+                  providerProfiles[id] = profile;
+                }
+              }
+            }
+          }
+
+          setProviders((dirResp.value ?? [])
+            .filter((entry) => {
+              const id = String(entry?.provider ?? '');
+              // Must be MiMo-related AND actually configured in settings
+              return /xiaomi|mimo/i.test(id) && configuredIds.has(id);
+            })
+            .map((entry) => {
+              const id = String(entry.provider);
+              const profile = providerProfiles[id] ?? {};
+              const hasKey = typeof profile.apiKeyEnv === 'string' && profile.apiKeyEnv !== '';
+              return {
+                id,
+                label: String(entry.displayName ?? entry.provider),
+                hasKey,
+              };
+            }));
         }, () => {});
         return () => { cancelled = true; };
       }, [props.remote]);
@@ -227,8 +264,10 @@ window.__ModuleLoader__.load({
               disabled,
               onChange: (event) => { void commit('provider', event.target.value); },
             }, [
-              h('option', { key: '', value: '' }, copy.providerNone),
-              ...providers.map((entry) => h('option', { key: entry.id, value: entry.id }, entry.label)),
+              ...providers.map((entry) => h('option', {
+                key: entry.id,
+                value: entry.id,
+              }, entry.hasKey ? entry.label : `${entry.label} (${copy.noKey})`)),
             ]),
           h('div', { key: 'help', style: styles.help }, copy.providerHelp),
         ]),
