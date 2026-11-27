@@ -6,12 +6,14 @@
  * entry point resolves the Host's `@deepseek-ai/dsh-tools` and
  * `@deepseek-ai/schemastery` from the DSH installation and hands them here
  * through {@link bind}, which also builds the exported {@link Config}.
- * @module @local/dsh-mimo-video
+ * @module @vainhappy/dsh-mimo-video
  */
 
 import { readFile, stat } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
+
+import { loadShared } from './shared.js'
 
 /**
  * MiMo rejects a base64 data URL whose encoded string exceeds this size.
@@ -43,35 +45,6 @@ const VIDEO_MIME = {
 
 /** Tool-definition helper supplied by the Host. */
 let defineToolForHost
-
-/**
- * Import one shared package from the DSH installation.
- *
- * This module lives outside any `node_modules` tree (the profile links the
- * workspace directory), so a bare specifier cannot resolve. `DSH_INSTALL_DIR`
- * and the running executable both name the installation that owns the shared
- * packages.
- * @param name - the package to import.
- * @returns the module namespace.
- */
-async function importShared(name) {
-  const { createRequire } = process.getBuiltinModule('node:module')
-  const { dirname, join, resolve } = process.getBuiltinModule('node:path')
-  const { pathToFileURL } = process.getBuiltinModule('node:url')
-  const anchors = []
-  const installDir = process.env.DSH_INSTALL_DIR
-  if (typeof installDir === 'string' && installDir !== '') anchors.push(join(installDir, 'package.json'))
-  anchors.push(resolve(dirname(process.execPath), '..', 'lib', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
-  const tried = []
-  for (const anchor of anchors) {
-    try {
-      return await import(pathToFileURL(createRequire(anchor).resolve(name)).href)
-    } catch (error) {
-      tried.push(`${anchor}: ${String(error?.code ?? error)}`)
-    }
-  }
-  throw new Error(`mimo-video: cannot resolve ${name} from the DSH installation; tried ${tried.join('; ')}`)
-}
 
 /**
  * Hand the Host's `defineTool` to this module.
@@ -120,8 +93,8 @@ const BASE_URL_PRESETS = {
   'token-plan-ams': 'https://token-plan-ams.xiaomimimo.com/v1',
 }
 
-/** Schema factory from the DSH installation; see {@link importShared}. */
-const schemaModule = await importShared('@deepseek-ai/schemastery')
+/** Schema factory from the DSH installation; see `./shared.js`. */
+const schemaModule = await loadShared('@deepseek-ai/schemastery')
 const z = schemaModule.default ?? schemaModule
 
 /**
@@ -137,45 +110,45 @@ const z = schemaModule.default ?? schemaModule
  * without restarting the plugin.
  */
 export const Config = z.object({
-    model: z.string()
-      .description('MiMo model id sent as the request `model`.')
-      .default('mimo-v2.6-flash')
-      .volatile(),
-    baseURL: z.string()
-      .description('Endpoint base URL; `/chat/completions` is appended. A `tp-` Token Plan key only works'
-        + ' against its regional token-plan host, not api.xiaomimimo.com; the pair must match.')
-      .default(BASE_URL_PRESETS['pay-as-you-go'])
-      .volatile(),
-    apiKeyEnv: z.string()
-      .role('credential-ref')
-      .description('Credential reference for the MiMo API key, resolved through DSH credentials then the environment. '
-        + 'A key already configured on Settings > Models under any MiMo provider reference is found too.')
-      .default('MIMO_API_KEY')
-      .volatile(),
-    fps: z.number()
-      .min(0.1)
-      .max(10)
-      .step(0.1)
-      .description('Frames sampled per second, 0.1 to 10.')
-      .default(DEFAULT_FPS)
-      .volatile(),
-    mediaResolution: z.union(['default', 'max'])
-      .description('Per-frame resolution tier; "max" reads small objects and text better and costs more tokens.')
-      .default(DEFAULT_MEDIA_RESOLUTION)
-      .volatile(),
-    maxLocalMegabytes: z.natural()
-      .min(1)
-      .description('Largest original local video this plugin embeds, in MB. Base64 grows the payload by 4/3,'
-        + ' and MiMo caps the encoded string at 50 MB, so a local file can never exceed about 37.5 MB;'
-        + ' this default stays under that line. Larger files must be passed as a URL.')
-      .default(35)
-      .volatile(),
-    timeoutSeconds: z.natural()
-      .min(1)
-      .max(MAX_TIMEOUT_SECONDS)
-      .description('Per-request timeout in seconds. This is the plugin\'s own budget, not a MiMo limit.')
-      .default(600)
-      .volatile(),
+  model: z.string()
+    .description('MiMo model id sent as the request `model`.')
+    .default('mimo-v2.6-flash')
+    .volatile(),
+  baseURL: z.string()
+    .description('Endpoint base URL; `/chat/completions` is appended. A `tp-` Token Plan key only works'
+      + ' against its regional token-plan host, not api.xiaomimimo.com; the pair must match.')
+    .default(BASE_URL_PRESETS['pay-as-you-go'])
+    .volatile(),
+  apiKeyEnv: z.string()
+    .role('credential-ref')
+    .description('Credential reference for the MiMo API key, resolved through DSH credentials then the environment. '
+      + 'A key already configured on Settings > Models under any MiMo provider reference is found too.')
+    .default('MIMO_API_KEY')
+    .volatile(),
+  fps: z.number()
+    .min(0.1)
+    .max(10)
+    .step(0.1)
+    .description('Frames sampled per second, 0.1 to 10.')
+    .default(DEFAULT_FPS)
+    .volatile(),
+  mediaResolution: z.union(['default', 'max'])
+    .description('Per-frame resolution tier; "max" reads small objects and text better and costs more tokens.')
+    .default(DEFAULT_MEDIA_RESOLUTION)
+    .volatile(),
+  maxLocalMegabytes: z.natural()
+    .min(1)
+    .description('Largest original local video this plugin embeds, in MB. Base64 grows the payload by 4/3,'
+      + ' and MiMo caps the encoded string at 50 MB, so a local file can never exceed about 37.5 MB;'
+      + ' this default stays under that line. Larger files must be passed as a URL.')
+    .default(35)
+    .volatile(),
+  timeoutSeconds: z.natural()
+    .min(1)
+    .max(MAX_TIMEOUT_SECONDS)
+    .description('Per-request timeout in seconds. This is the plugin\'s own budget, not a MiMo limit.')
+    .default(600)
+    .volatile(),
 })
 
 /**

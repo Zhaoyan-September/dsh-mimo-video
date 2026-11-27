@@ -13,7 +13,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@local/dsh-mimo-video',
+  id: '@vainhappy/dsh-mimo-video',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -415,7 +415,7 @@ window.__ModuleLoader__.load({
         // Dictionaries for both interface languages; the page reads the active
         // locale from the LocaleFace snapshot rather than a bound translator.
         ctx.effect(
-          () => ctx.locale.register('@local/dsh-mimo-video', { zh: COPY.zh, en: COPY.en }),
+          () => ctx.locale.register('@vainhappy/dsh-mimo-video', { zh: COPY.zh, en: COPY.en }),
           'mimo-video: settings copy',
         );
         ctx.slots.inject('settings.section', () => ctx.slots.register({
