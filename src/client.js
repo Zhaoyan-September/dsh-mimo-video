@@ -286,9 +286,14 @@ window.__ModuleLoader__.load({
      */
     function MimoVideoSettings(props) {
       // Slot props are the registration's `inject` result; the component never
-      // receives the plugin context itself.
+      // receives the plugin context itself. A missing prop is reported instead
+      // of throwing, so a wiring failure shows text rather than a blank page.
+      if (props === null || typeof props !== 'object') {
+        return h('div', { style: { padding: '16px', fontSize: '13px' } },
+          'MiMo video: the settings section received no props.');
+      }
       const form = props.form;
-      const copy = props.copy;
+      const copy = props.copy ?? COPY.en;
 
       const snapshot = useSyncExternalStore(
         useCallback((listener) => (form === undefined ? () => {} : form.subscribe(listener)), [form]),
@@ -488,7 +493,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.credentials', 'remote.settings', 'configForms'],
+      inject: ['slots', 'locale', 'remote', 'remote.credentials', 'remote.settings', 'remote.llm', 'configForms'],
       apply(ctx) {
         // Dictionaries for both interface languages; the page reads the active
         // locale from the LocaleFace snapshot rather than a bound translator.
