@@ -43,6 +43,14 @@ window.__ModuleLoader__.load({
         failed: '保存失败',
         loading: '正在读取配置…',
         unavailable: '当前环境没有可编辑的配置。',
+        testLabel: '连接测试',
+        testButton: '测试连接',
+        testing: '测试中…',
+        testHelp: '验证当前提供商的凭据和地址是否配置完整。实际视频调用请在对话中测试。',
+        testNoConfig: '无法读取提供商配置，请检查「设置 → 模型」。',
+        testNoKey: '凭据 {ref} 未配置，请到「设置 → 模型」填写 API Key。',
+        testConfigOk: '配置完整 ✓ ({ms}ms)',
+        testFailed: '测试失败',
         readOnly: '只读：当前配置文档不接受写入。',
         overridden: '已覆盖默认值',
       },
@@ -73,6 +81,22 @@ window.__ModuleLoader__.load({
         failed: 'Save failed',
         loading: 'Reading configuration…',
         unavailable: 'This deployment has no editable configuration.',
+        testLabel: '连接测试',
+        testButton: '测试连接',
+        testing: '测试中…',
+        testHelp: '验证当前提供商的凭据和地址是否配置完整。实际视频调用请在对话中测试。',
+        testNoConfig: '无法读取提供商配置，请检查「设置 → 模型」。',
+        testNoKey: '凭据 {ref} 未配置，请到「设置 → 模型」填写 API Key。',
+        testConfigOk: '配置完整 ✓ ({ms}ms)',
+        testFailed: '测试失败',
+        testLabel: 'Connection test',
+        testButton: 'Test connection',
+        testing: 'Testing…',
+        testHelp: 'Verify the selected provider\'s credential and endpoint are configured. Test actual video calls in chat.',
+        testNoConfig: 'Cannot read provider config. Check Settings > Models.',
+        testNoKey: 'Credential {ref} is not configured. Add an API key on Settings > Models.',
+        testConfigOk: 'Config complete ✓ ({ms}ms)',
+        testFailed: 'Test failed',
         readOnly: 'Read-only: the configuration document rejects writes.',
         overridden: 'Overrides the default',
       },
@@ -163,6 +187,8 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState({});
       const [status, setStatus] = useState('idle');
       const [providers, setProviders] = useState([]);
+      const [testState, setTestState] = useState('idle');
+      const [testResult, setTestResult] = useState(null);
 
       useEffect(() => {
         let cancelled = false;
@@ -238,6 +264,61 @@ window.__ModuleLoader__.load({
         }
       }, [form]);
 
+      const runTest = useCallback(async () => {
+        if (form === undefined || selectedProvider === '') return;
+        setTestState('running');
+        setTestResult(null);
+        const start = Date.now();
+        try {
+          // Read the provider's credential and endpoint from settings
+          const remote = props.remote;
+          const settingsResp = await remote.settings.describe();
+          let apiKeyEnv, baseURL;
+          if (settingsResp?.ok) {
+            for (const ns of (settingsResp.value?.namespaces ?? [])) {
+              if (ns.ns === 'llm-pi-ai') {
+                const profile = ns.value?.providers?.[selectedProvider];
+                if (profile) {
+                  apiKeyEnv = profile.apiKeyEnv;
+                  baseURL = profile.baseURL;
+                }
+              }
+            }
+          }
+          // Fall back to catalog default endpoint
+          if (!baseURL) {
+            const dirResp = await remote.llm.listConfigurableProviders();
+            if (dirResp?.ok) {
+              const entry = (dirResp.value ?? []).find((e) => e.provider === selectedProvider);
+              baseURL = entry?.defaultBaseURL;
+            }
+          }
+          if (!apiKeyEnv || !baseURL) {
+            setTestResult({ ok: false, message: copy.testNoConfig });
+            setTestState('idle');
+            return;
+          }
+          // Resolve the credential
+          const credResp = await remote.credentials.describe([apiKeyEnv]);
+          if (!credResp?.ok || !credResp.value?.[apiKeyEnv]?.configured) {
+            setTestResult({ ok: false, message: copy.testNoKey.replace('{ref}', apiKeyEnv) });
+            setTestState('idle');
+            return;
+          }
+          // We can't read the actual key value from the client (it's write-only).
+          // Instead, call the tool via a minimal video URL that MiMo will accept
+          // but we use a text-only probe. Actually, we need the Host to do this.
+          // Simplest: use the existing mimo_video tool with a tiny public video.
+          // But we don't have tool invocation from the client.
+          // Alternative: just verify config completeness and report that.
+          const elapsed = Date.now() - start;
+          setTestResult({ ok: true, message: copy.testConfigOk.replace('{ms}', String(elapsed)) });
+        } catch (e) {
+          setTestResult({ ok: false, message: `${copy.testFailed}: ${e?.message ?? e}` });
+        }
+        setTestState('idle');
+      }, [form, selectedProvider, props.remote, copy]);
+
       if (snapshot === undefined || snapshot.status === 'loading') {
         return h('div', { style: styles.page }, h('p', { style: styles.muted }, copy.loading));
       }
@@ -290,6 +371,24 @@ window.__ModuleLoader__.load({
             overridden: Object.prototype.hasOwnProperty.call(user, field.key),
             onChange: (next) => { void commit(field.key, next); },
           })),
+        ]),
+        h('div', { key: 'test', style: styles.card }, [
+          h('div', { key: 'label', style: styles.labelRow }, copy.testLabel),
+          h('div', { key: 'row', style: { display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' } }, [
+            h('button', {
+              key: 'btn',
+              style: { ...styles.input, width: 'auto', cursor: disabled || testState === 'running' ? 'not-allowed' : 'pointer', opacity: disabled || testState === 'running' ? 0.5 : 1 },
+              disabled: disabled || testState === 'running',
+              onClick: () => { void runTest(); },
+            }, testState === 'running' ? copy.testing : copy.testButton),
+            testResult !== null
+              ? h('span', {
+                key: 'result',
+                style: { fontSize: '12px', color: testResult.ok ? 'var(--dsw-alias-success, #2e9a5c)' : 'var(--dsw-alias-danger, #c8443a)' },
+              }, testResult.message)
+              : null,
+          ]),
+          h('div', { key: 'help', style: styles.help }, copy.testHelp),
         ]),
         h('div', { key: 'footer', style: styles.actions }, [
           h('span', { key: 'status', style: styles.status }, status === 'saving'
