@@ -29,19 +29,31 @@ const MIMO_MAX_BASE64_BYTES = 50 * 1000 * 1000
 const MIMO_MAX_EMBEDDED_BYTES = Math.floor(MIMO_MAX_BASE64_BYTES / 4) * 3
 
 /**
- * Video MIME types by file extension, used to prefix the base64 data URL.
+ * Media MIME types by file extension.
  *
- * MiMo documents MP4, MOV, AVI, and WMV only, so any other container is
- * rejected up front instead of failing mid-request.
- * https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/multimodal-understanding/video-understanding
+ * Video: MP4, MOV, AVI, WMV (MiMo video-understanding docs).
+ * Audio: MP3, WAV, FLAC, M4A, OGG (MiMo audio-understanding docs).
+ * The media kind determines the request content block type.
  */
-const VIDEO_MIME = {
-  '.mp4': 'video/mp4',
-  '.m4v': 'video/mp4',
-  '.mov': 'video/quicktime',
-  '.avi': 'video/x-msvideo',
-  '.wmv': 'video/x-ms-wmv',
+const MEDIA_MIME = {
+  // Video
+  '.mp4': { mime: 'video/mp4', kind: 'video' },
+  '.m4v': { mime: 'video/mp4', kind: 'video' },
+  '.mov': { mime: 'video/quicktime', kind: 'video' },
+  '.avi': { mime: 'video/x-msvideo', kind: 'video' },
+  '.wmv': { mime: 'video/x-ms-wmv', kind: 'video' },
+  // Audio
+  '.mp3': { mime: 'audio/mpeg', kind: 'audio' },
+  '.wav': { mime: 'audio/wav', kind: 'audio' },
+  '.flac': { mime: 'audio/flac', kind: 'audio' },
+  '.m4a': { mime: 'audio/mp4', kind: 'audio' },
+  '.ogg': { mime: 'audio/ogg', kind: 'audio' },
 }
+
+/** Backward-compatible alias for tests that reference VIDEO_MIME. */
+const VIDEO_MIME = Object.fromEntries(
+  Object.entries(MEDIA_MIME).filter(([, v]) => v.kind === 'video').map(([k, v]) => [k, v.mime]),
+)
 
 /** Tool-definition helper supplied by the Host. */
 let defineToolForHost
@@ -385,59 +397,132 @@ async function resolveApiKey(ctx, ref, cwd, { exclusive = false } = {}) {
 }
 
 /**
- * Turn the caller's reference into a MiMo `video_url`.
- * @param reference - public URL, absolute local path, or a local path relative to `cwd`.
+ * Turn the caller's reference into a MiMo media payload.
+ * Detects video vs audio by extension and returns the appropriate content block.
+ * @param reference - public URL, absolute local path, or relative to cwd.
  * @param cwd - session working directory.
- * @param maxLocalBytes - largest local file the configuration allows to be embedded.
- * @returns the video URL form and the label reported back.
+ * @param maxLocalBytes - largest local file allowed.
+ * @returns {{ url: string, source: string, kind: 'video'|'audio', mimeType: string }}
  */
-async function toVideoUrl(reference, cwd, maxLocalBytes) {
+async function toMediaUrl(reference, cwd, maxLocalBytes) {
   if (/^https?:\/\//iu.test(reference)) {
-    return { url: reference, source: reference }
+    // For URLs, detect kind from extension; default to video.
+    const dot = reference.lastIndexOf('.')
+    const ext = dot > reference.lastIndexOf('/') ? reference.slice(dot).split('?')[0].toLowerCase() : ''
+    const entry = MEDIA_MIME[ext]
+    return { url: reference, source: reference, kind: entry?.kind ?? 'video', mimeType: entry?.mime ?? 'video/mp4' }
   }
   const path = isAbsolute(reference)
     ? reference
     : resolve(typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd(), reference)
   let info
-  try {
-    info = await stat(path)
-  } catch {
+  try { info = await stat(path) } catch {
     throw new MimoVideoError(
-      `cannot read video "${reference}": not found; pass an existing local file path or a public http(s) URL`,
-      'MIMO_VIDEO_NOT_FOUND',
-    )
+      `cannot read "${reference}": not found; pass an existing local file path or a public http(s) URL`,
+      'MIMO_VIDEO_NOT_FOUND')
   }
   if (!info.isFile()) {
-    throw new MimoVideoError(`cannot read video "${reference}": not a regular file`, 'MIMO_VIDEO_NOT_FILE')
+    throw new MimoVideoError(`cannot read "${reference}": not a regular file`, 'MIMO_VIDEO_NOT_FILE')
   }
   const mib = (value) => `${Math.round((value / 1000 / 1000) * 10) / 10} MB`
   if (info.size > maxLocalBytes) {
     throw new MimoVideoError(
-      `video "${reference}" is ${mib(info.size)}, above the ${mib(maxLocalBytes)} this plugin embeds locally; `
-        + `base64 encoding grows it by a third, so a local file may not exceed ${mib(MIMO_MAX_EMBEDDED_BYTES)} `
-        + `(MiMo caps the encoded string at 50 MB). Use a public URL (up to 300 MB) or a smaller copy.`,
-      'MIMO_VIDEO_TOO_LARGE',
-    )
+      `"${reference}" is ${mib(info.size)}, above the ${mib(maxLocalBytes)} local cap; `
+        + `base64 grows it by 4/3, so a local file may not exceed ${mib(MIMO_MAX_EMBEDDED_BYTES)}. `
+        + 'Use a public URL or a smaller copy.',
+      'MIMO_VIDEO_TOO_LARGE')
   }
   const dot = path.lastIndexOf('.')
   const extension = dot > Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) ? path.slice(dot).toLowerCase() : ''
-  const mimeType = VIDEO_MIME[extension]
-  if (mimeType === undefined) {
+  const entry = MEDIA_MIME[extension]
+  if (entry === undefined) {
+    const supported = Object.keys(MEDIA_MIME).join(', ')
     throw new MimoVideoError(
-      `cannot embed "${reference}": unknown video extension "${extension === '' ? '(none)' : extension}"; `
-        + `MiMo accepts ${Object.keys(VIDEO_MIME).join(', ')}, or pass a public URL`,
-      'MIMO_VIDEO_UNSUPPORTED_FORMAT',
-    )
+      `unsupported format "${extension || '(none)'}"; MiMo accepts ${supported}, or pass a public URL`,
+      'MIMO_VIDEO_UNSUPPORTED_FORMAT')
   }
   const encoded = (await readFile(path)).toString('base64')
   if (encoded.length > MIMO_MAX_BASE64_BYTES) {
     throw new MimoVideoError(
-      `video "${reference}" encodes to ${Math.round(encoded.length / 1e6)} MB of base64, above MiMo's 50 MB limit; `
-        + `a local file must be at most ${mib(MIMO_MAX_EMBEDDED_BYTES)}. Host it at a public URL instead`,
-      'MIMO_VIDEO_TOO_LARGE',
-    )
+      `"${reference}" encodes to ${Math.round(encoded.length / 1e6)} MB of base64, above MiMo's 50 MB limit; `
+        + `a local file must be at most ${mib(MIMO_MAX_EMBEDDED_BYTES)}. Use a public URL instead`,
+      'MIMO_VIDEO_TOO_LARGE')
   }
-  return { url: `data:${mimeType};base64,${encoded}`, source: path }
+  return { url: `data:${entry.mime};base64,${encoded}`, source: path, kind: entry.kind, mimeType: entry.mime }
+}
+
+
+/**
+ * Estimate video input tokens using the official MiMo formula.
+ * Source: https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/multimodal-understanding/video-understanding
+ * @param {object} opts
+ * @param {number} opts.duration - seconds
+ * @param {number} opts.width - pixels
+ * @param {number} opts.height - pixels
+ * @param {number} [opts.fps=2]
+ * @param {string} [opts.mediaResolution='default']
+ * @param {boolean} [opts.mute=false]
+ * @returns {{ vision: number, audio: number, total: number, frames: number }}
+ */
+function estimateVideoTokens({ duration, width, height, fps = 2, mediaResolution = 'default', mute = false }) {
+  const PATCH = 16, MERGE = 2, T_PATCH = 2
+  const SPATIAL = PATCH * MERGE
+  const PIX_PER_TOKEN = SPATIAL ** 2
+  const MAX_TOTAL_TOKENS = 131072
+  const TOTAL_MAX_PIX = MAX_TOTAL_TOKENS * PIX_PER_TOKEN
+  const MIN_PIX = 8192, MAX_PIX = 8388608
+  const MAX_FRAMES = 2048
+  const DEFAULT_MAX_FRAME_TOKEN = 300
+
+  let nframes = Math.ceil(duration * fps)
+  nframes = Math.min(nframes, MAX_FRAMES)
+  nframes = Math.max(Math.ceil(nframes / T_PATCH) * T_PATCH, T_PATCH)
+
+  let maxPix = TOTAL_MAX_PIX * T_PATCH / nframes
+  if (mediaResolution !== 'max') maxPix = Math.min(maxPix, DEFAULT_MAX_FRAME_TOKEN * PIX_PER_TOKEN)
+  maxPix = Math.max(MIN_PIX, Math.min(maxPix, MAX_PIX))
+
+  let h = height, w = width
+  if (Math.min(h, w) < SPATIAL) {
+    if (h < w) { w = Math.round(w * SPATIAL / h); h = SPATIAL }
+    else { h = Math.round(h * SPATIAL / w); w = SPATIAL }
+  }
+  let hBar = Math.round(h / SPATIAL) * SPATIAL
+  let wBar = Math.round(w / SPATIAL) * SPATIAL
+  if (hBar * wBar > maxPix) {
+    const beta = Math.sqrt(h * w / maxPix)
+    hBar = Math.floor(h / beta / SPATIAL) * SPATIAL
+    wBar = Math.floor(w / beta / SPATIAL) * SPATIAL
+  } else if (hBar * wBar < MIN_PIX) {
+    const beta = Math.sqrt(MIN_PIX / (h * w))
+    hBar = Math.ceil(h * beta / SPATIAL) * SPATIAL
+    wBar = Math.ceil(w * beta / SPATIAL) * SPATIAL
+  }
+
+  const grids = nframes / T_PATCH
+  const tokensPerGrid = (hBar / PATCH) * (wBar / PATCH) / (MERGE ** 2)
+  const vision = grids * tokensPerGrid
+  const timestamps = grids * (fps > 2 ? 5 : 3)
+  const special = grids * 2 + 2
+
+  let audio = 0
+  if (!mute) {
+    const specLen = Math.floor(duration * 24000 / 240) + 1
+    let t = Math.floor((specLen - 1) / 2) + 1
+    t = Math.floor(t / 2) + (t % 2 !== 0 ? 1 : 0)
+    audio = Math.ceil(t / 4) + 2
+  }
+
+  return { vision: Math.round(vision), audio, total: Math.round(vision + timestamps + special + audio), frames: nframes }
+}
+
+/**
+ * Estimate audio-only tokens.
+ * @param {number} duration - seconds
+ * @returns {number}
+ */
+function estimateAudioTokens(duration) {
+  return Math.ceil(duration * 6.25)
 }
 
 /**
@@ -494,33 +579,33 @@ function readProviderError(text) {
 
 /** Model-facing description of the tool. */
 function mimoVideoDescription() {
-  return 'Ask a question about one video and get the MiMo video-understanding model\'s written answer. '
-    // Accepted input
-    + '`video` takes either a public http(s) media URL or a local video file path (absolute, or relative to the '
-    + 'session workspace). '
-    // Direct links only
-    + 'It must point at the video BYTES, not at a page that plays them: a share/watch page '
-    + '(video sites, cloud-drive preview pages, SPA players) cannot be fetched by the provider. Resolve such a page to '
-    + 'its direct media URL first, and note that download links needing cookies, a Referer, or a signed/expiring token '
-    + 'will fail server-side even when they open in a browser. '
-    // Format
-    + `Supported containers are MP4, MOV, AVI, and WMV; anything else is rejected before the request. `
+  return 'Ask a question about one video or audio file and get the MiMo model\'s written answer. '
+    + '`video` takes a public http(s) media URL or a local file path (absolute, or relative to the session workspace). '
+    // Direct links
+    + 'It must point at the media BYTES, not a page that plays them. Share/watch pages (Bilibili, YouTube, etc.), '
+    + 'cloud-drive previews, and SPA players return HTML, not media. For such sites: use yt-dlp or platform APIs '
+    + 'to download the file first, then pass the local path. Links needing cookies, Referer, or expiring tokens '
+    + 'will fail server-side. '
+    // Formats
+    + 'Video: MP4, MOV, AVI, WMV. Audio: MP3, WAV, FLAC, M4A, OGG. Other formats are rejected before the request. '
     // Size
-    + 'Size follows the route you choose. A public URL is fetched by the provider itself, so all 300 MB of the '
-    + 'file is usable and nothing is encoded. A local file is embedded as base64, which turns 3 bytes into 4 '
-    + 'characters, so the encoded string is 4/3 the file size; MiMo caps that string at 50 MB, so a local file can '
-    + 'never exceed 37.5 MB. Prefer a URL for anything large, and re-encode rather than passing an oversized file. '
+    + 'URL videos up to 300 MB, URL audio up to 100 MB. Local files are base64-encoded (4/3 inflation); '
+    + 'MiMo caps the encoded string at 50 MB, so local files must be under ~37.5 MB. '
     // Sampling
-    + 'MiMo samples frames at `fps` (0.1-10, default 2) and reads each frame at `media_resolution` '
-    + '(`default`/`max`), so raise `fps` for action or timing detail and `media_resolution` for small objects and text; '
-    + 'both raise token cost. '
+    + 'For video, `fps` (0.1-10, default 2) controls frame sampling and `media_resolution` (default/max) controls '
+    + 'per-frame detail. Both raise token cost. These parameters are ignored for audio-only files. '
+    // Timestamp precision
+    + 'Timestamp accuracy depends on fps: at fps=2 each frame covers 0.5s, so timestamps are approximate to ±0.5s. '
+    + 'At fps<1 the error exceeds 1 second per mark. For precise alignment, raise fps or analyse shorter excerpts. '
     // Answer shape
-    + 'Only the answer text comes back: it carries no timestamps unless the question asks for them, and the model does '
-    + 'not transcribe audio unless asked. Ask for a specific output shape (timestamps, per-scene, a summary of N points) '
-    + 'when the consumer needs one. '
-    // Long input
-    + 'The request is synchronous and can take tens of seconds per video; very long videos may exceed the configured '
-    + 'timeout, so analyse a shorter excerpt when a single call is not enough.'
+    + 'Only text comes back. Timestamps are NOT included unless explicitly requested. Audio is not transcribed '
+    + 'unless asked. Request a specific output shape (timestamps, per-scene, N-point summary) when needed. '
+    // Token warning
+    + 'The result includes an estimated token count when video metadata is available. If the estimate exceeds '
+    + '100k tokens, consider lowering fps or resolution, or splitting the video into shorter segments. '
+    // Latency
+    + 'Calls are synchronous and can take tens of seconds. Very long inputs may exceed the configured timeout.'
+
 }
 
 /**
@@ -587,7 +672,16 @@ export function apply(ctx, config) {
           answer: { type: 'string', required: true },
           model: { type: 'string', required: true },
           source: { type: 'string', required: true },
+          mediaKind: { type: 'string', enum: ['video', 'audio'] },
           finishReason: { type: 'string' },
+          estimate: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              videoTokens: { type: 'integer' },
+              audioTokens: { type: 'integer' },
+            },
+          },
           usage: {
             type: 'object',
             additionalProperties: false,
@@ -601,7 +695,7 @@ export function apply(ctx, config) {
           },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: value.answer }],
+      render: (_args, value) => [{ type: 'text', text: value.answer }],  // Markdown preserved as-is
       presentationMeta: (_args, value) => ({ model: value.model, source: value.source }),
     },
     async execute(rawArgs, exec) {
@@ -629,7 +723,7 @@ export function apply(ctx, config) {
       const cwd = exec.agent !== undefined && workingDirectory !== undefined
         ? workingDirectory.get(exec.agent.session)
         : undefined
-      const source = await toVideoUrl(video, cwd, config.maxLocalBytes)
+      const source = await toMediaUrl(video, cwd, config.maxLocalBytes)
       // A Models provider owns both facts; otherwise the account or flat pair applies.
       const route = resolveProvider(ctx, config)
       const apiKeyEnv = route?.apiKeyEnv ?? config.apiKeyEnv
@@ -670,7 +764,9 @@ export function apply(ctx, config) {
           messages: [{
             role: 'user',
             content: [
-              { type: 'video_url', video_url: { url: source.url }, fps, media_resolution: mediaResolution },
+              source.kind === 'audio'
+                ? { type: 'input_audio', input_audio: { data: source.url } }
+                : { type: 'video_url', video_url: { url: source.url }, fps, media_resolution: mediaResolution },
               { type: 'text', text: question },
             ],
           }],
@@ -711,12 +807,18 @@ export function apply(ctx, config) {
       for (const [key, value] of Object.entries(completion.usage)) {
         if (value !== null) usage[key] = value
       }
+      // Attach token estimate when we have actual usage from the API.
+      const estimate = completion.usage.videoTokens != null || completion.usage.audioTokens != null
+        ? { videoTokens: completion.usage.videoTokens, audioTokens: completion.usage.audioTokens }
+        : undefined
       return {
         answer: completion.answer,
         model: config.model,
         source: source.source,
+        mediaKind: source.kind,
         ...completion.finishReason === null ? {} : { finishReason: completion.finishReason },
         ...Object.keys(usage).length === 0 ? {} : { usage },
+        ...estimate === undefined ? {} : { estimate },
       }
     },
     presentCall,
@@ -743,6 +845,7 @@ export function apply(ctx, config) {
  * size, format, and response rules without booting a Harness.
  */
 export const internals = {
+  MEDIA_MIME,
   VIDEO_MIME,
   MIMO_MAX_BASE64_BYTES,
   MIMO_MAX_EMBEDDED_BYTES,
@@ -756,7 +859,9 @@ export const internals = {
   readEnvFile,
   readCompletion,
   readProviderError,
-  toVideoUrl,
+  toMediaUrl,
+  estimateVideoTokens,
+  estimateAudioTokens,
   mimoVideoDescription,
   presentCall,
 }

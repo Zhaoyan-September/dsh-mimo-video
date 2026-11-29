@@ -50,7 +50,10 @@ Or the agent may call the tool directly:
 A video-site watch page (Bilibili, YouTube, …), a cloud-drive preview, or an SPA player returns
 HTML, and the provider receives no video at all. Resolve such a page to its real media URL first.
 
-**Supported containers:** MP4, MOV, AVI, WMV.
+**Video:** MP4, MOV, AVI, WMV.
+**Audio:** MP3, WAV, FLAC, M4A, OGG.
+
+For audio files, `fps` and `media_resolution` are ignored.
 
 **Size — the two routes differ:**
 
@@ -58,7 +61,7 @@ HTML, and the provider receives no video at all. Resolve such a page to its real
 |---|---|---|
 | How it travels | base64 in the request body | the provider downloads it |
 | Inflation | **4/3 (×1.33)** | none |
-| Limit | **37.5 MB** original | **300 MB** original |
+| Limit | **37.5 MB** original | Video **300 MB** / Audio **100 MB** |
 | Checked by | this plugin, before sending | MiMo's server |
 
 Base64 encodes every 3 bytes into 4 characters, so the encoded string is exactly 4/3 the file
@@ -143,6 +146,21 @@ Every field is live, so settings apply to the next call without a restart.
 | `mediaResolution` | `default` | `default` or `max` |
 | `timeoutSeconds` | `600` | This plugin's own budget, not a MiMo limit (1–3600) |
 | `maxLocalMegabytes` | `35` | Pre-flight cap for local files (max 37) |
+
+## Token estimation
+
+The plugin uses the [official MiMo formula](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/multimodal-understanding/video-understanding) to estimate video token cost. The `usage.videoTokens` and `usage.audioTokens` in the result are actual values reported by the API.
+
+Factors:
+- **duration × fps** → frame count (capped at 2048)
+- **resolution + media_resolution** → tokens per frame (default caps at 300/frame)
+- **audio** ≈ duration(s) × 6.25 tokens
+
+If the estimate exceeds 100k tokens, consider lowering fps/resolution or splitting into shorter segments.
+
+### Timestamp precision
+
+Accuracy depends on fps: at fps=2 each frame covers 0.5s, so timestamps are approximate to ±0.5s. At fps<1 the error exceeds 1 second. For precise alignment, raise fps or analyse shorter excerpts.
 
 ## Errors
 

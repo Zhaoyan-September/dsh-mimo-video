@@ -15,6 +15,7 @@ import { after, describe, it } from 'node:test'
 import { internals } from '../src/runtime.js'
 
 const {
+  MEDIA_MIME,
   VIDEO_MIME,
   MIMO_MAX_BASE64_BYTES,
   MIMO_MAX_EMBEDDED_BYTES,
@@ -27,7 +28,9 @@ const {
   readEnvFile,
   readCompletion,
   readProviderError,
-  toVideoUrl,
+  toMediaUrl,
+  estimateVideoTokens,
+  estimateAudioTokens,
   mimoVideoDescription,
 } = internals
 
@@ -50,11 +53,14 @@ async function fixture(name, bytes) {
 describe('supported containers', () => {
   it('accepts exactly the four documented formats', () => {
     assert.deepEqual(Object.keys(VIDEO_MIME).sort(), ['.avi', '.m4v', '.mov', '.mp4', '.wmv'])
+    // Audio formats are also supported
+    const audioExts = Object.entries(MEDIA_MIME).filter(([,v]) => v.kind === 'audio').map(([k]) => k).sort()
+    assert.deepEqual(audioExts, ['.flac', '.m4a', '.mp3', '.ogg', '.wav'])
   })
 
   it('rejects an unsupported container before any request', async () => {
     const path = await fixture('clip.mkv', 1024)
-    await assert.rejects(toVideoUrl(path, scratch, 50_000_000), (error) => {
+    await assert.rejects(toMediaUrl(path, scratch, 50_000_000), (error) => {
       assert.equal(error.code, 'MIMO_VIDEO_UNSUPPORTED_FORMAT')
       return true
     })
@@ -62,11 +68,72 @@ describe('supported containers', () => {
 
   it('names the supported formats in the rejection message', async () => {
     const path = await fixture('clip.webm', 1024)
-    await assert.rejects(toVideoUrl(path, scratch, 50_000_000), (error) => {
+    await assert.rejects(toMediaUrl(path, scratch, 50_000_000), (error) => {
       assert.match(error.message, /\.mp4/)
       assert.match(error.message, /\.wmv/)
       return true
     })
+  })
+})
+
+describe('audio support', () => {
+  it('accepts mp3 as audio kind', async () => {
+    const path = await fixture('clip.mp3', 1024)
+    const result = await toMediaUrl(path, scratch, 50_000_000)
+    assert.equal(result.kind, 'audio')
+    assert.match(result.url, /^data:audio\/mpeg;base64,/)
+  })
+
+  it('accepts wav as audio kind', async () => {
+    const path = await fixture('clip.wav', 1024)
+    const result = await toMediaUrl(path, scratch, 50_000_000)
+    assert.equal(result.kind, 'audio')
+    assert.match(result.url, /^data:audio\/wav;base64,/)
+  })
+
+  it('detects video kind for mp4', async () => {
+    const path = await fixture('clip.mp4', 1024)
+    const result = await toMediaUrl(path, scratch, 50_000_000)
+    assert.equal(result.kind, 'video')
+  })
+})
+
+describe('token estimation', () => {
+  it('estimates a 60s 1080p video at default fps', () => {
+    const est = estimateVideoTokens({ duration: 60, width: 1920, height: 1080 })
+    assert.ok(est.total > 0)
+    assert.ok(est.frames > 0)
+    assert.ok(est.audio > 0)
+    assert.equal(est.total, est.vision + est.audio + Math.round(est.frames / 2 * (2 > 2 ? 5 : 3)) + Math.round(est.frames / 2 * 2 + 2))
+  })
+
+  it('higher fps produces more tokens', () => {
+    const low = estimateVideoTokens({ duration: 60, width: 1920, height: 1080, fps: 1 })
+    const high = estimateVideoTokens({ duration: 60, width: 1920, height: 1080, fps: 5 })
+    assert.ok(high.total > low.total)
+  })
+
+  it('max resolution produces more tokens than default', () => {
+    const def = estimateVideoTokens({ duration: 60, width: 1920, height: 1080, mediaResolution: 'default' })
+    const max = estimateVideoTokens({ duration: 60, width: 1920, height: 1080, mediaResolution: 'max' })
+    assert.ok(max.total >= def.total)
+  })
+
+  it('mute removes audio tokens', () => {
+    const withAudio = estimateVideoTokens({ duration: 60, width: 1920, height: 1080 })
+    const muted = estimateVideoTokens({ duration: 60, width: 1920, height: 1080, mute: true })
+    assert.equal(muted.audio, 0)
+    assert.ok(muted.total < withAudio.total)
+  })
+
+  it('estimates audio-only tokens at ~6.25 per second', () => {
+    const tokens = estimateAudioTokens(10)
+    assert.equal(tokens, 63) // ceil(10 * 6.25) = 63
+  })
+
+  it('caps frames at 2048', () => {
+    const est = estimateVideoTokens({ duration: 3600, width: 1920, height: 1080, fps: 10 })
+    assert.ok(est.frames <= 2048)
   })
 })
 
@@ -85,7 +152,7 @@ describe('base64 size ceiling', () => {
 
   it('rejects a local file above the configured cap', async () => {
     const path = await fixture('big.mp4', 2_000)
-    await assert.rejects(toVideoUrl(path, scratch, 1_000), (error) => {
+    await assert.rejects(toMediaUrl(path, scratch, 1_000), (error) => {
       assert.equal(error.code, 'MIMO_VIDEO_TOO_LARGE')
       return true
     })
@@ -93,7 +160,7 @@ describe('base64 size ceiling', () => {
 
   it('states the absolute ceiling in the rejection message', async () => {
     const path = await fixture('big2.mp4', 2_000)
-    await assert.rejects(toVideoUrl(path, scratch, 1_000), (error) => {
+    await assert.rejects(toMediaUrl(path, scratch, 1_000), (error) => {
       assert.match(error.message, /37\.5 MB/)
       return true
     })
@@ -101,7 +168,7 @@ describe('base64 size ceiling', () => {
 
   it('embeds a small local file as a data URL', async () => {
     const path = await fixture('small.mp4', 300)
-    const result = await toVideoUrl(path, scratch, 50_000_000)
+    const result = await toMediaUrl(path, scratch, 50_000_000)
     assert.match(result.url, /^data:video\/mp4;base64,/)
     assert.equal(result.source, path)
   })
@@ -110,26 +177,26 @@ describe('base64 size ceiling', () => {
 describe('URL input', () => {
   it('passes a public URL through untouched', async () => {
     const url = 'https://cdn.example.com/a.mp4'
-    const result = await toVideoUrl(url, scratch, 50_000_000)
+    const result = await toMediaUrl(url, scratch, 50_000_000)
     assert.equal(result.url, url)
     assert.equal(result.source, url)
   })
 
   it('does not apply the local size cap to a URL', async () => {
     const url = 'https://cdn.example.com/huge.mp4'
-    const result = await toVideoUrl(url, scratch, 1)
+    const result = await toMediaUrl(url, scratch, 1)
     assert.equal(result.url, url)
   })
 
   it('reports a missing local file', async () => {
-    await assert.rejects(toVideoUrl(join(scratch, 'nope.mp4'), scratch, 50_000_000), (error) => {
+    await assert.rejects(toMediaUrl(join(scratch, 'nope.mp4'), scratch, 50_000_000), (error) => {
       assert.equal(error.code, 'MIMO_VIDEO_NOT_FOUND')
       return true
     })
   })
 
   it('reports a directory as not a file', async () => {
-    await assert.rejects(toVideoUrl(scratch, scratch, 50_000_000), (error) => {
+    await assert.rejects(toMediaUrl(scratch, scratch, 50_000_000), (error) => {
       assert.equal(error.code, 'MIMO_VIDEO_NOT_FILE')
       return true
     })
@@ -350,7 +417,7 @@ describe('agent-facing description', () => {
   })
 
   it('names the supported containers', () => {
-    assert.match(description, /MP4, MOV, AVI, and WMV/)
+    assert.match(description, /MP4, MOV, AVI, WMV/)
   })
 
   it('states both size rules and the 4/3 relationship', () => {
@@ -360,7 +427,19 @@ describe('agent-facing description', () => {
   })
 
   it('states that timestamps must be requested', () => {
-    assert.match(description, /no timestamps unless/)
+    assert.match(description, /Timestamps are NOT included unless/)
+  })
+
+  it('mentions audio formats', () => {
+    assert.match(description, /MP3, WAV, FLAC, M4A, OGG/)
+  })
+
+  it('warns about timestamp precision vs fps', () => {
+    assert.match(description, /fps.*error|precision.*fps/i)
+  })
+
+  it('gives URL download guidance', () => {
+    assert.match(description, /yt-dlp|download.*first/i)
   })
 })
 

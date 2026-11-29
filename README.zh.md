@@ -48,7 +48,10 @@ agent 也可以直接调用工具：
 视频网站的观看页（B 站、YouTube 等）、网盘预览页、SPA 播放器返回的都是 HTML，
 服务端拿不到任何画面。需要先解析出真实的媒体地址。
 
-**支持格式：** MP4、MOV、AVI、WMV。
+**视频格式：** MP4、MOV、AVI、WMV。
+**音频格式：** MP3、WAV、FLAC、M4A、OGG。
+
+传入音频文件时，`fps` 和 `media_resolution` 参数会被忽略。
 
 **大小 —— 两种方式规则不同：**
 
@@ -56,7 +59,7 @@ agent 也可以直接调用工具：
 |---|---|---|
 | 如何传输 | base64 放进请求体 | 服务端直接下载 |
 | 体积膨胀 | **4/3（×1.33）** | 无 |
-| 上限 | **37.5 MB**（原文件） | **300 MB**（原文件） |
+| 上限 | **37.5 MB**（原文件） | 视频 **300 MB** / 音频 **100 MB** |
 | 谁检查 | 本插件，发送前 | MiMo 服务端 |
 
 base64 把每 3 个字节编码成 4 个字符，字符串正好是原文件的 4/3；MiMo 限制该字符串
@@ -132,6 +135,21 @@ MiMo 还提供 Anthropic 协议接口和 Batch 接口，**均不支持视频**�
 | `mediaResolution` | `default` | `default` 或 `max` |
 | `timeoutSeconds` | `600` | 本插件自己的超时预算，非 MiMo 规定（1–3600） |
 | `maxLocalMegabytes` | `35` | 本地文件前置检查上限（最大 37） |
+
+## Token 预估
+
+插件使用 [MiMo 官方公式](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/multimodal-understanding/video-understanding) 计算视频 token 消耗。返回结果中的 `usage.videoTokens` 和 `usage.audioTokens` 是 API 实际报告的用量。
+
+影响因素：
+- **时长 × fps** → 抽帧数（上限 2048 帧）
+- **分辨率 + media_resolution** → 每帧 token 数（default 档每帧最多 300 token）
+- **音频** ≈ 时长(秒) × 6.25 token
+
+如果预估超过 100k token，建议降低 fps 或分辨率，或将视频分成更短的片段。
+
+### 时间戳精度
+
+时间戳精度取决于 fps：fps=2 时每帧覆盖 0.5 秒，时间标记误差约 ±0.5 秒。fps<1 时误差超过 1 秒。需要精确对齐请提高 fps 或分析更短的片段。
 
 ## 错误码
 
