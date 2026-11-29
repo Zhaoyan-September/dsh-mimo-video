@@ -807,10 +807,11 @@ export function apply(ctx, config) {
       for (const [key, value] of Object.entries(completion.usage)) {
         if (value !== null) usage[key] = value
       }
-      // Attach token estimate when we have actual usage from the API.
-      const estimate = completion.usage.videoTokens != null || completion.usage.audioTokens != null
-        ? { videoTokens: completion.usage.videoTokens, audioTokens: completion.usage.audioTokens }
-        : undefined
+      // Attach token estimate only for fields that are actual numbers.
+      const est = {}
+      if (typeof completion.usage.videoTokens === 'number') est.videoTokens = completion.usage.videoTokens
+      if (typeof completion.usage.audioTokens === 'number') est.audioTokens = completion.usage.audioTokens
+      const estimate = Object.keys(est).length > 0 ? est : undefined
       return {
         answer: completion.answer,
         model: config.model,
