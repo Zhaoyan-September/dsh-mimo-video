@@ -27,7 +27,7 @@ This is the most common mistake. The model needs an address it can **download vi
 
 ### Supported containers
 
-**Video:** MP4, MOV, AVI, WMV. **Audio:** MP3, WAV, FLAC, M4A, OGG. For audio, fps and media_resolution are ignored. Any other container (webm, mkv, flv, ts, …) is rejected before the request is sent.
+**Video:** MP4, MOV, AVI, WMV. **Audio:** MP3, WAV, FLAC, M4A, OGG. **Image:** JPEG, PNG, GIF, WebP, BMP. For audio and images, fps and media_resolution are ignored. Any other format is rejected before the request is sent.
 
 Prefer `h264 + aac` inside MP4 for the widest compatibility.
 
@@ -59,7 +59,7 @@ To send anything larger, **use a public URL** (up to 300 MB).
 |---|---|---|
 | How it travels | base64 inside the request body | MiMo downloads it directly |
 | 4/3 inflation | **yes** | **no** |
-| Limit | 37.5 MB (original file) | Video 300 MB / Audio 100 MB |
+| Limit | 37.5 MB (original file) | Video 300 MB / Audio 100 MB / Image 50 MB |
 | Who checks the size | this plugin (pre-flight) | MiMo's server |
 | When an oversize file is caught | immediately, locally | only after the request is sent |
 

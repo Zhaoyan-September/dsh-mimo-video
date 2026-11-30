@@ -52,8 +52,9 @@ HTML, and the provider receives no video at all. Resolve such a page to its real
 
 **Video:** MP4, MOV, AVI, WMV.
 **Audio:** MP3, WAV, FLAC, M4A, OGG.
+**Image:** JPEG, PNG, GIF, WebP, BMP.
 
-For audio files, `fps` and `media_resolution` are ignored.
+For audio and image files, `fps` and `media_resolution` are ignored.
 
 **Size — the two routes differ:**
 
@@ -61,7 +62,7 @@ For audio files, `fps` and `media_resolution` are ignored.
 |---|---|---|
 | How it travels | base64 in the request body | the provider downloads it |
 | Inflation | **4/3 (×1.33)** | none |
-| Limit | **37.5 MB** original | Video **300 MB** / Audio **100 MB** |
+| Limit | **37.5 MB** original | Video **300 MB** / Audio **100 MB** / Image **50 MB** |
 | Checked by | this plugin, before sending | MiMo's server |
 
 Base64 encodes every 3 bytes into 4 characters, so the encoded string is exactly 4/3 the file
@@ -167,12 +168,19 @@ Accuracy depends on fps: at fps=2 each frame covers 0.5s, so timestamps are appr
 | Code | Meaning |
 |---|---|
 | `MIMO_VIDEO_NOT_FOUND` / `MIMO_VIDEO_NOT_FILE` | The local path is missing or is not a file |
-| `MIMO_VIDEO_UNSUPPORTED_FORMAT` | Container not in MP4/MOV/AVI/WMV |
+| `MIMO_VIDEO_UNSUPPORTED_FORMAT` | Format not in the supported video/audio/image list |
 | `MIMO_VIDEO_TOO_LARGE` | Above a size limit — compress, or use a URL |
 | `MIMO_VIDEO_MISSING_CREDENTIAL` | No API key found |
-| `MIMO_VIDEO_PROVIDER_ERROR` | Non-2xx from MiMo; 401/403 usually means key and endpoint disagree |
+| `MIMO_VIDEO_PROVIDER_ERROR` | Non-2xx from MiMo; 401/403 usually means key and endpoint disagree; moderation rejections suggest retry / lower fps / split |
+| `MIMO_VIDEO_NETWORK` | Network error, usually transient — retry |
 | `MIMO_VIDEO_EMPTY_RESPONSE` | No text answer — rephrase and retry |
 | `MIMO_VIDEO_INVALID_ARGS` | Bad `fps` or `media_resolution` |
+
+### Concurrency and moderation
+
+Each call is an independent HTTP request and the tool is marked **concurrency-safe**: analysing several segments or images can be issued in parallel rather than queued serially.
+
+MiMo runs server-side content moderation and may reject some inputs (e.g. "high risk"). The API gives no frame or category detail, and sampling is partly random — **a retry may pass**; otherwise lower fps to resample, or split the clip and analyse a shorter segment.
 
 ## Privacy
 

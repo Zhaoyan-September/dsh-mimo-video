@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "MiMo 视频理解",
-    "description": "新增 `mimo_video` 工具：agent 传入视频或音频加一个问题，插件把它发给小米 MiMo 的多模态理解 API，并把模型的文字回答带回会话。支持 MP4/MOV/AVI/WMV 视频和 MP3/WAV/FLAC/M4A/OGG 音频。凡是要看懂画面中的动作、时序或听懂语音内容时使用它。视频可以是公网直链（上限 300 MB）或本地文件（base64 内嵌，因编码膨胀实际约 35 MB 以内），仅支持 MP4/MOV/AVI/WMV，且必须是视频字节的直链而非播放页面。MiMo 按 `fps`（0.1-10）抽帧、按 `media_resolution` 读取每帧，两者都会提高 token 消耗。「设置 → MiMo 视频」可改模型 id、接口地址、抽帧默认值与超时。该工具需要 `MIMO_API_KEY` 凭据中的 MiMo API Key，设置页只显示是否已配置，不会保存密钥。视频和问题会发送到小米服务器，并且只返回文字：追问时间点请在问题里明确要求。停用该插件后工具消失，不再有任何视频离开本机。",
+    "description": "新增 `mimo_video` 工具：agent 传入视频或音频加一个问题，插件把它发给小米 MiMo 的多模态理解 API，并把模型的文字回答带回会话。支持 MP4/MOV/AVI/WMV 视频、MP3/WAV/FLAC/M4A/OGG 音频、JPEG/PNG/GIF/WebP/BMP 图片。凡是要看懂画面中的动作、时序或听懂语音内容时使用它。视频可以是公网直链（上限 300 MB）或本地文件（base64 内嵌，因编码膨胀实际约 35 MB 以内），仅支持 MP4/MOV/AVI/WMV，且必须是视频字节的直链而非播放页面。MiMo 按 `fps`（0.1-10）抽帧、按 `media_resolution` 读取每帧，两者都会提高 token 消耗。「设置 → MiMo 视频」可改模型 id、接口地址、抽帧默认值与超时。该工具需要 `MIMO_API_KEY` 凭据中的 MiMo API Key，设置页只显示是否已配置，不会保存密钥。视频和问题会发送到小米服务器，并且只返回文字：追问时间点请在问题里明确要求。停用该插件后工具消失，不再有任何视频离开本机。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

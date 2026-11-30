@@ -50,8 +50,9 @@ agent 也可以直接调用工具：
 
 **视频格式：** MP4、MOV、AVI、WMV。
 **音频格式：** MP3、WAV、FLAC、M4A、OGG。
+**图片格式：** JPEG、PNG、GIF、WebP、BMP。
 
-传入音频文件时，`fps` 和 `media_resolution` 参数会被忽略。
+传入音频或图片时，`fps` 和 `media_resolution` 参数会被忽略。
 
 **大小 —— 两种方式规则不同：**
 
@@ -59,7 +60,7 @@ agent 也可以直接调用工具：
 |---|---|---|
 | 如何传输 | base64 放进请求体 | 服务端直接下载 |
 | 体积膨胀 | **4/3（×1.33）** | 无 |
-| 上限 | **37.5 MB**（原文件） | 视频 **300 MB** / 音频 **100 MB** |
+| 上限 | **37.5 MB**（原文件） | 视频 **300 MB** / 音频 **100 MB** / 图片 **50 MB** |
 | 谁检查 | 本插件，发送前 | MiMo 服务端 |
 
 base64 把每 3 个字节编码成 4 个字符，字符串正好是原文件的 4/3；MiMo 限制该字符串
@@ -156,12 +157,19 @@ MiMo 还提供 Anthropic 协议接口和 Batch 接口，**均不支持视频**�
 | 错误码 | 含义 |
 |---|---|
 | `MIMO_VIDEO_NOT_FOUND` / `MIMO_VIDEO_NOT_FILE` | 本地路径不存在，或不是文件 |
-| `MIMO_VIDEO_UNSUPPORTED_FORMAT` | 容器不在 MP4/MOV/AVI/WMV 内 |
+| `MIMO_VIDEO_UNSUPPORTED_FORMAT` | 格式不在支持列表内（视频/音频/图片） |
 | `MIMO_VIDEO_TOO_LARGE` | 超过大小限制，压缩或改用 URL |
 | `MIMO_VIDEO_MISSING_CREDENTIAL` | 找不到 API Key |
-| `MIMO_VIDEO_PROVIDER_ERROR` | MiMo 返回非 2xx；401/403 通常是 Key 与地址不配套 |
+| `MIMO_VIDEO_PROVIDER_ERROR` | MiMo 返回非 2xx；401/403 通常是 Key 与地址不配套；内容审核拒绝时会提示重试/降 fps/切段 |
+| `MIMO_VIDEO_NETWORK` | 网络错误，通常是瞬时的，重试即可 |
 | `MIMO_VIDEO_EMPTY_RESPONSE` | 没有文字回答，换个问法重试 |
 | `MIMO_VIDEO_INVALID_ARGS` | `fps` 或 `media_resolution` 不合法 |
+
+### 并发与内容审核
+
+每次调用都是独立的 HTTP 请求，工具标记为**并发安全**：分析多个片段或多张图片时可以并行发起，不必串行排队。
+
+MiMo 服务端有内容审核，可能拒绝某些输入（返回 "high risk" 之类）。API 不告知具体哪一帧或哪类内容，且采样带随机性——**重试可能通过**；否则降低 fps 重新采样，或把片段切短再分析。
 
 ## 隐私
 

@@ -33,6 +33,7 @@ const MIMO_MAX_EMBEDDED_BYTES = Math.floor(MIMO_MAX_BASE64_BYTES / 4) * 3
  *
  * Video: MP4, MOV, AVI, WMV (MiMo video-understanding docs).
  * Audio: MP3, WAV, FLAC, M4A, OGG (MiMo audio-understanding docs).
+ * Image: JPEG, PNG, GIF, WebP, BMP (MiMo image-understanding docs).
  * The media kind determines the request content block type.
  */
 const MEDIA_MIME = {
@@ -48,6 +49,13 @@ const MEDIA_MIME = {
   '.flac': { mime: 'audio/flac', kind: 'audio' },
   '.m4a': { mime: 'audio/mp4', kind: 'audio' },
   '.ogg': { mime: 'audio/ogg', kind: 'audio' },
+  // Image
+  '.jpg': { mime: 'image/jpeg', kind: 'image' },
+  '.jpeg': { mime: 'image/jpeg', kind: 'image' },
+  '.png': { mime: 'image/png', kind: 'image' },
+  '.gif': { mime: 'image/gif', kind: 'image' },
+  '.webp': { mime: 'image/webp', kind: 'image' },
+  '.bmp': { mime: 'image/bmp', kind: 'image' },
 }
 
 /** Backward-compatible alias for tests that reference VIDEO_MIME. */
@@ -556,6 +564,7 @@ function readCompletion(body) {
       totalTokens: count(usage?.total_tokens),
       videoTokens: count(details?.video_tokens),
       audioTokens: count(details?.audio_tokens),
+      imageTokens: count(details?.image_tokens),
     },
   }
 }
@@ -577,9 +586,19 @@ function readProviderError(text) {
   return trimmed === '' ? '(empty body)' : trimmed.slice(0, 500)
 }
 
+/**
+ * Whether a provider error text indicates content-moderation rejection.
+ * MiMo gives no frame or category detail, so this only classifies the message.
+ * @param detail - the provider error message.
+ * @returns true when the text looks like a risk/moderation rejection.
+ */
+function isRiskRejection(detail) {
+  return /high risk|content.*(risk|policy|moderat)|风控|审核|敏感/i.test(String(detail ?? ''))
+}
+
 /** Model-facing description of the tool. */
 function mimoVideoDescription() {
-  return 'Ask a question about one video or audio file and get the MiMo model\'s written answer. '
+  return 'Ask a question about one video, audio, or image file and get the MiMo model\'s written answer. '
     + '`video` takes a public http(s) media URL or a local file path (absolute, or relative to the session workspace). '
     // Direct links
     + 'It must point at the media BYTES, not a page that plays them. Share/watch pages (Bilibili, YouTube, etc.), '
@@ -587,13 +606,14 @@ function mimoVideoDescription() {
     + 'to download the file first, then pass the local path. Links needing cookies, Referer, or expiring tokens '
     + 'will fail server-side. '
     // Formats
-    + 'Video: MP4, MOV, AVI, WMV. Audio: MP3, WAV, FLAC, M4A, OGG. Other formats are rejected before the request. '
+    + 'Video: MP4, MOV, AVI, WMV. Audio: MP3, WAV, FLAC, M4A, OGG. Image: JPEG, PNG, GIF, WebP, BMP. '
+    + 'Other formats are rejected before the request. '
     // Size
-    + 'URL videos up to 300 MB, URL audio up to 100 MB. Local files are base64-encoded (4/3 inflation); '
+    + 'URL videos up to 300 MB, URL audio up to 100 MB, URL images up to 50 MB. Local files are base64-encoded (4/3 inflation); '
     + 'MiMo caps the encoded string at 50 MB, so local files must be under ~37.5 MB. '
     // Sampling
     + 'For video, `fps` (0.1-10, default 2) controls frame sampling and `media_resolution` (default/max) controls '
-    + 'per-frame detail. Both raise token cost. These parameters are ignored for audio-only files. '
+    + 'per-frame detail. Both raise token cost. These parameters are ignored for audio and image files. '
     // Timestamp precision
     + 'Timestamp accuracy depends on fps: at fps=2 each frame covers 0.5s, so timestamps are approximate to ±0.5s. '
     + 'At fps<1 the error exceeds 1 second per mark. For precise alignment, raise fps or analyse shorter excerpts. '
@@ -604,7 +624,8 @@ function mimoVideoDescription() {
     + 'The result includes an estimated token count when video metadata is available. If the estimate exceeds '
     + '100k tokens, consider lowering fps or resolution, or splitting the video into shorter segments. '
     // Latency
-    + 'Calls are synchronous and can take tens of seconds. Very long inputs may exceed the configured timeout.'
+    + 'Calls are synchronous and can take tens of seconds. Very long inputs may exceed the configured timeout. '
+    + 'Independent calls (e.g. different segments or images) are concurrency-safe and may be issued in parallel.'
 
 }
 
@@ -643,11 +664,14 @@ export function apply(ctx, config) {
   const tool = defineTool({
     name: 'mimo_video',
     description: mimoVideoDescription(),
+    // Each call is an independent HTTP request with no shared mutable state,
+    // so sibling calls (e.g. several segments of one video) may run in parallel.
+    isConcurrencySafe: () => true,
     parameters: {
       video: {
         type: 'string',
         required: true,
-        description: 'Public http(s) video URL, or a local video file path (absolute, or relative to the session workspace).',
+        description: 'Public http(s) media URL, or a local video/audio/image file path (absolute, or relative to the session workspace).',
       },
       question: {
         type: 'string',
@@ -672,7 +696,7 @@ export function apply(ctx, config) {
           answer: { type: 'string', required: true },
           model: { type: 'string', required: true },
           source: { type: 'string', required: true },
-          mediaKind: { type: 'string', enum: ['video', 'audio'] },
+          mediaKind: { type: 'string', enum: ['video', 'audio', 'image'] },
           finishReason: { type: 'string' },
           estimate: {
             type: 'object',
@@ -680,6 +704,7 @@ export function apply(ctx, config) {
             properties: {
               videoTokens: { type: 'integer' },
               audioTokens: { type: 'integer' },
+              imageTokens: { type: 'integer' },
             },
           },
           usage: {
@@ -691,6 +716,7 @@ export function apply(ctx, config) {
               totalTokens: { type: 'integer' },
               videoTokens: { type: 'integer' },
               audioTokens: { type: 'integer' },
+              imageTokens: { type: 'integer' },
             },
           },
         },
@@ -753,28 +779,39 @@ export function apply(ctx, config) {
       exec.signal.throwIfAborted()
 
       const url = `${String(baseURL).replace(/\/+$/u, '')}/chat/completions`
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${credential.key}`,
-        },
-        body: JSON.stringify({
-          model: config.model,
-          messages: [{
-            role: 'user',
-            content: [
-              source.kind === 'audio'
-                ? { type: 'input_audio', input_audio: { data: source.url } }
-                : { type: 'video_url', video_url: { url: source.url }, fps, media_resolution: mediaResolution },
-              { type: 'text', text: question },
-            ],
-          }],
-          max_completion_tokens: 16384,
-          stream: false,
-        }),
-        signal: AbortSignal.any([exec.signal, AbortSignal.timeout(config.timeoutMs)]),
-      })
+      let response
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${credential.key}`,
+          },
+          body: JSON.stringify({
+            model: config.model,
+            messages: [{
+              role: 'user',
+              content: [
+                source.kind === 'audio'
+                  ? { type: 'input_audio', input_audio: { data: source.url } }
+                  : source.kind === 'image'
+                    ? { type: 'image_url', image_url: { url: source.url } }
+                    : { type: 'video_url', video_url: { url: source.url }, fps, media_resolution: mediaResolution },
+                { type: 'text', text: question },
+              ],
+            }],
+            max_completion_tokens: 16384,
+            stream: false,
+          }),
+          signal: AbortSignal.any([exec.signal, AbortSignal.timeout(config.timeoutMs)]),
+        })
+      } catch (error) {
+        if (exec.signal.aborted) throw error
+        throw new MimoVideoError(
+          `network error reaching MiMo (${error?.message ?? error}); this is usually transient — retry the call`,
+          'MIMO_VIDEO_NETWORK',
+        )
+      }
       if (!response.ok) {
         const text = await response.text().catch(() => '')
         const detail = readProviderError(text)
@@ -789,7 +826,12 @@ export function apply(ctx, config) {
         const source = route !== undefined
           ? `provider "${route.provider}" on Settings > Models`
           : config.account !== undefined ? `account "${config.account}"` : 'the configured endpoint'
-        const hint = response.status === 401 || response.status === 403
+        const riskRejected = isRiskRejection(detail)
+        const hint = riskRejected
+          ? 'MiMo content moderation rejected this input (the API gives no frame or category detail). '
+            + 'Sampling is partly random, so a retry may pass; otherwise lower fps to resample, or split the '
+            + 'clip and analyse a shorter segment'
+          : response.status === 401 || response.status === 403
           ? `check that the ${credential.ref} credential holds a valid MiMo key, and that the endpoint for`
             + ` ${source} matches it`
           : response.status === 429
@@ -811,6 +853,7 @@ export function apply(ctx, config) {
       const est = {}
       if (typeof completion.usage.videoTokens === 'number') est.videoTokens = completion.usage.videoTokens
       if (typeof completion.usage.audioTokens === 'number') est.audioTokens = completion.usage.audioTokens
+      if (typeof completion.usage.imageTokens === 'number') est.imageTokens = completion.usage.imageTokens
       const estimate = Object.keys(est).length > 0 ? est : undefined
       return {
         answer: completion.answer,
@@ -860,6 +903,7 @@ export const internals = {
   readEnvFile,
   readCompletion,
   readProviderError,
+  isRiskRejection,
   toMediaUrl,
   estimateVideoTokens,
   estimateAudioTokens,

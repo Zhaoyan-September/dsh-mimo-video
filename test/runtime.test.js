@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import { internals } from '../src/runtime.js'
+import { bind, apply } from '../src/runtime.js'
 
 const {
   MEDIA_MIME,
@@ -28,6 +29,7 @@ const {
   readEnvFile,
   readCompletion,
   readProviderError,
+  isRiskRejection,
   toMediaUrl,
   estimateVideoTokens,
   estimateAudioTokens,
@@ -95,6 +97,62 @@ describe('audio support', () => {
     const path = await fixture('clip.mp4', 1024)
     const result = await toMediaUrl(path, scratch, 50_000_000)
     assert.equal(result.kind, 'video')
+  })
+})
+
+describe('image support', () => {
+  it('accepts png as image kind', async () => {
+    const path = await fixture('shot.png', 1024)
+    const result = await toMediaUrl(path, scratch, 50_000_000)
+    assert.equal(result.kind, 'image')
+    assert.match(result.url, /^data:image\/png;base64,/)
+  })
+
+  it('accepts jpg as image kind', async () => {
+    const path = await fixture('shot.jpg', 1024)
+    const result = await toMediaUrl(path, scratch, 50_000_000)
+    assert.equal(result.kind, 'image')
+    assert.match(result.url, /^data:image\/jpeg;base64,/)
+  })
+
+  it('lists every documented image format', () => {
+    const imageExts = Object.entries(MEDIA_MIME).filter(([, v]) => v.kind === 'image').map(([k]) => k).sort()
+    assert.deepEqual(imageExts, ['.bmp', '.gif', '.jpeg', '.jpg', '.png', '.webp'])
+  })
+})
+
+describe('content-moderation classification', () => {
+  it('flags a high-risk rejection', () => {
+    assert.equal(isRiskRejection('The input is considered high risk'), true)
+  })
+
+  it('flags Chinese moderation wording', () => {
+    assert.equal(isRiskRejection('内容涉及敏感信息'), true)
+  })
+
+  it('does not flag an ordinary auth error', () => {
+    assert.equal(isRiskRejection('Invalid API Key'), false)
+  })
+
+  it('tolerates null/undefined', () => {
+    assert.equal(isRiskRejection(undefined), false)
+    assert.equal(isRiskRejection(null), false)
+  })
+})
+
+describe('tool wiring', () => {
+  it('marks calls concurrency-safe so segments can run in parallel', () => {
+    let captured
+    bind({ defineTool: (options) => { captured = options; return { name: options.name } } })
+    const ctx = {
+      get: () => undefined,
+      inject: () => {},
+      tools: { register: () => () => {} },
+      fiber: {},
+    }
+    apply(ctx, resolveConfig(plainConfig()))
+    assert.equal(typeof captured.isConcurrencySafe, 'function')
+    assert.equal(captured.isConcurrencySafe({}), true)
   })
 })
 
@@ -440,6 +498,14 @@ describe('agent-facing description', () => {
 
   it('gives URL download guidance', () => {
     assert.match(description, /yt-dlp|download.*first/i)
+  })
+
+  it('mentions image formats', () => {
+    assert.match(description, /JPEG, PNG, GIF, WebP, BMP/)
+  })
+
+  it('notes that independent calls may run in parallel', () => {
+    assert.match(description, /concurrency-safe|in parallel/i)
   })
 })
 
