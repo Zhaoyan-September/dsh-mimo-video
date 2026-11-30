@@ -1,6 +1,6 @@
 {
   "name": "@vainhappy/dsh-mimo-video",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Video understanding for DeepSeek Harness through the Xiaomi MiMo video API",
   "scripts": {
